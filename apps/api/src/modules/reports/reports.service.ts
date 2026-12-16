@@ -279,7 +279,8 @@ export class ReportsService {
       this.prisma.workspace.findMany({
         where: { ...wsWhere, status: 'ACTIVE' },
         orderBy: { name: 'asc' },
-        take: 100,
+        // No cap (release blocker fix): the ISO Compliance report's breakdown and period counts
+        // are built from this list; per-workspace figures use grouped queries.
         select: {
           id: true, name: true, status: true, updatedAt: true, departmentId: true,
           _count: { select: { members: true } },
@@ -713,7 +714,8 @@ export class ReportsService {
 
   // ── Where clause builders ─────────────────────────────────────────────────
 
-  private wsWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
+  /** Shared with ReportCenterService (Unit 76) — unchanged. */
+  wsWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
     const extra: Record<string, unknown> = {};
     if (f.workspaceId)  extra['id'] = f.workspaceId;
     if (f.departmentId) extra['departmentId'] = f.departmentId;
@@ -724,7 +726,8 @@ export class ReportsService {
     return { ...extra, members: { some: { userId: actorId } } };
   }
 
-  private taskWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
+  /** Shared with ReportCenterService (Unit 76) — unchanged. */
+  taskWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
     const extra: Record<string, unknown> = {};
     if (f.workspaceId)                    extra['workspaceId'] = f.workspaceId;
     if (f.departmentId && !f.workspaceId) extra['workspace'] = { departmentId: f.departmentId };
@@ -742,7 +745,8 @@ export class ReportsService {
     return { AND: [{ assigneeId: actorId }, accessOr, extra] };
   }
 
-  private docWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
+  /** Shared with ReportCenterService (Unit 76) — unchanged. */
+  docWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
     const extra: Record<string, unknown> = {};
     if (f.workspaceId)                    extra['workspaceId'] = f.workspaceId;
     if (f.departmentId && !f.workspaceId) extra['departmentId'] = f.departmentId;
@@ -755,7 +759,8 @@ export class ReportsService {
     return { AND: [accessOr, extra] };
   }
 
-  private ncrWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
+  /** Shared with ReportCenterService (Unit 76) — unchanged. */
+  ncrWhere(tier: AccessTier, actorId: string, deptId: string | null, f: ReportFilters): Record<string, unknown> {
     const extra: Record<string, unknown> = {};
     if (f.workspaceId)                    extra['workspaceId'] = f.workspaceId;
     if (f.departmentId && !f.workspaceId) extra['departmentId'] = f.departmentId;

@@ -212,18 +212,23 @@ export class WorkspacesService {
     };
   }
 
-  async findAll(
+  /**
+   * WHERE fragment for the workspaces an actor may see in lists — the same rule findAll()
+   * has always used (extracted unchanged so other modules can reuse it, e.g. to show a
+   * workspace name in the notification inbox only when the reader can still see it).
+   */
+  visibleWorkspaceWhere(
     actorId: string,
     actorRoles: string[],
     actorDeptId: string | null,
     visibilityMode = 'SELECTED',
-  ) {
+  ): Record<string, unknown> {
     const isElevated = actorRoles.some((r) => ELEVATED_ROLES.includes(r));
     const isDeptRole = actorRoles.includes('DEPARTMENT_MANAGER') || actorRoles.includes('DEPARTMENT_USER');
 
     // ALL visibility: return all workspaces (same as elevated scope for list purposes).
     // Executive users with workspaceVisibilityMode = 'ALL' see every active workspace.
-    const where = (isElevated || visibilityMode === 'ALL')
+    return (isElevated || visibilityMode === 'ALL')
       ? {}
       : isDeptRole && actorDeptId
         ? {
@@ -236,7 +241,15 @@ export class WorkspacesService {
             // STAFF, AUDITOR_VIEWER, others: only workspaces where they are explicit members
             members: { some: { userId: actorId } },
           };
+  }
 
+  async findAll(
+    actorId: string,
+    actorRoles: string[],
+    actorDeptId: string | null,
+    visibilityMode = 'SELECTED',
+  ) {
+    const where = this.visibleWorkspaceWhere(actorId, actorRoles, actorDeptId, visibilityMode);
     const workspaces = await this.prisma.workspace.findMany({
       where,
       orderBy: { createdAt: 'desc' },
@@ -431,6 +444,132 @@ export class WorkspacesService {
 
     // Tier A/B: VIEWER or MEMBER — see only personally relevant activity
     return this.getMemberScopedActivity(workspaceId, actorId, 50);
+  }
+
+  /**
+   * Paged, filterable workspace activity (Unit 75). Same tiers as getActivity():
+   * elevated roles and workspace MANAGER/OWNER see the workspace's audit history;
+   * MEMBER/VIEWER see only personally relevant events — here additionally limited to
+   * documents and issues that belong to THIS workspace. Read-only; never writes.
+   * Keyset pagination on (createdAt, id) keeps identical timestamps distinct and stable.
+   */
+  async getActivityPage(
+    workspaceId: string,
+    actorId: string,
+    actorRoles: string[],
+    actorDeptId: string | null,
+    opts: { cursor?: string; take?: string; order?: string; from?: string; to?: string; entityType?: string; q?: string },
+  ) {
+    await this.assertWorkspaceAccess(workspaceId, actorId, actorRoles, actorDeptId);
+    const isElevated = actorRoles.some((r) => ELEVATED_ROLES.includes(r));
+    const memberRole = isElevated ? null : await this.getWorkspaceMemberRole(actorId, workspaceId);
+    const fullHistory = isElevated || memberRole === 'MANAGER' || memberRole === 'OWNER';
+
+    const take = Math.min(Math.max(parseInt(opts.take ?? '50', 10) || 50, 1), 100);
+    const dir: 'asc' | 'desc' = opts.order === 'asc' ? 'asc' : 'desc';
+    const parseDate = (v?: string) => { if (!v) return undefined; const d = new Date(v); if (Number.isNaN(d.getTime())) throw new BadRequestException('Invalid date filter'); return d; };
+    const from = parseDate(opts.from);
+    const to = parseDate(opts.to);
+    const ENTITY_TYPES = ['PROJECT', 'TASK', 'PAGE', 'DOCUMENT', 'NCR_CAPA'];
+    if (opts.entityType && !ENTITY_TYPES.includes(opts.entityType)) throw new BadRequestException('Invalid entity type filter');
+    const q = opts.q?.trim().slice(0, 100) || '';
+
+    // Workspace entities: titles (for display + item search) and the ids that scope the query.
+    const [tasks, pages, docs, ncrs, workspace] = await Promise.all([
+      this.prisma.task.findMany({ where: { workspaceId }, select: { id: true, title: true } }),
+      this.prisma.page.findMany({ where: { workspaceId }, select: { id: true, title: true } }),
+      this.prisma.document.findMany({ where: { workspaceId }, select: { id: true, title: true, documentNumber: true } }),
+      this.prisma.ncrCapa.findMany({ where: { workspaceId }, select: { id: true, title: true, ncrNumber: true } }),
+      this.prisma.workspace.findUnique({ where: { id: workspaceId }, select: { id: true, name: true } }),
+    ]);
+    const titleMap = new Map<string, string>();
+    const searchText = new Map<string, string>();
+    tasks.forEach((t) => { titleMap.set(t.id, t.title); searchText.set(t.id, t.title); });
+    pages.forEach((p) => { titleMap.set(p.id, p.title); searchText.set(p.id, p.title); });
+    docs.forEach((d) => { titleMap.set(d.id, d.title); searchText.set(d.id, `${d.title} ${d.documentNumber ?? ''}`); });
+    ncrs.forEach((n) => { titleMap.set(n.id, n.title); searchText.set(n.id, `${n.title} ${n.ncrNumber ?? ''}`); });
+    if (workspace) { titleMap.set(workspace.id, workspace.name); searchText.set(workspace.id, workspace.name); }
+
+    const idsOrSentinel = (ids: string[]) => (ids.length > 0 ? ids : ['__NONE__']);
+    let scope: Array<Record<string, unknown>>;
+    let postFilter: (log: { entityType: string; actorId: string | null; action: string; newValue: unknown; previousValue: unknown }) => boolean = () => true;
+    if (fullHistory) {
+      scope = [{ entityType: 'PROJECT', entityId: workspaceId }];
+      if (tasks.length) scope.push({ entityType: 'TASK', entityId: { in: tasks.map((t) => t.id) } });
+      if (pages.length) scope.push({ entityType: 'PAGE', entityId: { in: pages.map((p) => p.id) } });
+      if (docs.length) scope.push({ entityType: 'DOCUMENT', entityId: { in: docs.map((d) => d.id) } });
+      if (ncrs.length) scope.push({ entityType: 'NCR_CAPA', entityId: { in: ncrs.map((n) => n.id) } });
+    } else {
+      const assigned = await this.prisma.task.findMany({ where: { workspaceId, assigneeId: actorId }, select: { id: true } });
+      scope = [
+        { actorId, entityType: 'PROJECT', entityId: workspaceId },
+        { actorId, entityType: 'DOCUMENT', entityId: { in: idsOrSentinel(docs.map((d) => d.id)) } },
+        { actorId, entityType: 'NCR_CAPA', entityId: { in: idsOrSentinel(ncrs.map((n) => n.id)) } },
+        { actorId, entityType: 'TASK', entityId: { in: idsOrSentinel(tasks.map((t) => t.id)) } },
+        { entityType: 'TASK', entityId: { in: idsOrSentinel(assigned.map((t) => t.id)) } },
+        { entityType: 'PROJECT', entityId: workspaceId, action: { in: ['MEMBER_ADDED', 'MEMBER_UPDATED', 'MEMBER_REMOVED'] } },
+      ];
+      // Same PROJECT rule as getMemberScopedActivity(): own actions, or membership events about this user.
+      postFilter = (log) => {
+        if (log.entityType !== 'PROJECT') return true;
+        if (log.actorId === actorId) return true;
+        const nv = log.newValue as Record<string, unknown> | null;
+        const pv = log.previousValue as Record<string, unknown> | null;
+        if (log.action === 'MEMBER_ADDED' || log.action === 'MEMBER_UPDATED') return nv?.userId === actorId;
+        if (log.action === 'MEMBER_REMOVED') return pv?.userId === actorId;
+        return false;
+      };
+    }
+
+    const and: Array<Record<string, unknown>> = [{ OR: scope }];
+    if (opts.entityType) and.push({ entityType: opts.entityType });
+    if (from || to) and.push({ createdAt: { ...(from && { gte: from }), ...(to && { lt: to }) } });
+    if (q) {
+      const ql = q.toLowerCase();
+      const matched = [...searchText.entries()].filter(([, t]) => t.toLowerCase().includes(ql)).map(([id]) => id);
+      and.push({ OR: [{ actor: { fullName: { contains: q, mode: 'insensitive' } } }, ...(matched.length ? [{ entityId: { in: matched } }] : [])] });
+    }
+    // Cursor = "<ISO createdAt>|<id>" of the last returned item.
+    let cursorAt: Date | null = null; let cursorId = '';
+    if (opts.cursor) {
+      const [at, id] = opts.cursor.split('|');
+      const d = new Date(at);
+      if (!id || Number.isNaN(d.getTime())) throw new BadRequestException('Invalid cursor');
+      cursorAt = d; cursorId = id;
+    }
+
+    const out: Array<Record<string, unknown> & { id: string; createdAt: Date; entityId: string | null }> = [];
+    let hasMore = false;
+    let exhausted = false;
+    for (let round = 0; round < 10; round += 1) {
+      const where: Record<string, unknown> = { AND: [...and] };
+      if (cursorAt) {
+        const cmp = dir === 'desc' ? 'lt' : 'gt';
+        (where.AND as unknown[]).push({ OR: [{ createdAt: { [cmp]: cursorAt } }, { createdAt: cursorAt, id: { [cmp]: cursorId } }] });
+      }
+      const batchSize = fullHistory ? take + 1 : 200;
+      const batch = await this.prisma.auditLog.findMany({
+        where,
+        orderBy: [{ createdAt: dir }, { id: dir }],
+        take: batchSize,
+        select: { id: true, actorId: true, action: true, entityType: true, entityId: true, previousValue: true, newValue: true, createdAt: true, actor: { select: { id: true, fullName: true } } },
+      });
+      for (const log of batch) {
+        if (postFilter(log)) out.push(log);
+        if (out.length > take) break;
+      }
+      if (out.length > take) { hasMore = true; break; }
+      if (batch.length < batchSize) { exhausted = true; break; }
+      const last = batch[batch.length - 1];
+      cursorAt = last.createdAt; cursorId = last.id;
+    }
+    // Scan cap reached (member tier, heavily filtered): more may exist — continue from the scan position.
+    const capped = !hasMore && !exhausted;
+    if (capped) hasMore = true;
+    const items = out.slice(0, take).map((log) => ({ ...log, entityTitle: log.entityId ? (titleMap.get(log.entityId) ?? null) : null }));
+    const tail = items[items.length - 1];
+    const scanCursor = capped && cursorAt ? `${cursorAt.toISOString()}|${cursorId}` : null;
+    return { items, hasMore, nextCursor: scanCursor ?? (hasMore && tail ? `${tail.createdAt.toISOString()}|${tail.id}` : null) };
   }
 
   /**

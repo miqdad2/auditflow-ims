@@ -44,6 +44,126 @@
   /* Typography */
   --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "Geist Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  /* Self-hosted Inter for the app chrome + Super Admin dashboard (Unit 67) */
+  --font-brand: "AuditFlow Inter", "Segoe UI", ui-sans-serif, system-ui, sans-serif;
+
+  /* ── App chrome: RECAFCO sidebar (Unit 67) ──────────────────────────────────
+     New tokens on purpose: the legacy --sidebar-* tokens above are still used by
+     other pages for avatars/accents and must keep their current colours. */
+  --nav-bg: #222327;
+  --nav-hover: #2D2F33;
+  --nav-divider: #3A3C41;
+  --nav-active: #DA1D29;
+  --nav-active-hover: #C41A25;
+  --nav-text-active: #FFFFFF;
+  --nav-text: #E1E3E8;
+  --nav-icon: #C4C6CD;
+  --nav-profile: #303136;
+  --nav-text-secondary: #C5C8D1;
+  --nav-tree: #3A3C41;
+  --nav-focus: #FFFFFF;
+  --avatar-bg: #FDE9E9;
+  --avatar-text: #C8202B;
+  --header-border: #E2E5EA;
+  --live-dot: #15815B;
+
+  /* ── Super Admin dashboard (Unit 67) ──────────────────────────────────────── */
+  --dash-bg: #F5F6F8;
+  --dash-card: #FFFFFF;
+  --dash-border: #E3E6EB;
+  --dash-row-border: #ECEEF2;
+  --dash-table-head: #F8F9FB;
+  --dash-text: #1B1E24;
+  --dash-text-label: #454B56;
+  --dash-text-secondary: #626874;
+  --dash-icon-box: #F2F4F7;
+  --dash-icon: #4A505C;
+  --dash-accent: #DA1D29;
+  --dash-red-text: #BD1B29;
+  --dash-red-soft: #FDEBEC;
+  --dash-red-dot: #E5323E;
+  --dash-amber-text: #A45B03;
+  --dash-amber-soft: #FFF3D9;
+  --dash-amber-dot: #E99A18;
+  --dash-green-text: #15704F;
+  --dash-green-soft: #E3F5EC;
+  --dash-gray-text: #4A505C;
+  --dash-gray-soft: #EFF1F5;
+  --dash-gray-dot: #8A909C;
+  --chart-todo: #D7DBE2;
+  --chart-progress: #383D47;
+  --chart-review: #E99A18;
+  --chart-rejected: #E5484D;
+  --chart-cancelled: #EEF0F3;
+  --chart-completed: #198C70;
+
+  /* ISO Workspaces listing (Unit 68) — reuses --dash-* for surfaces/text. */
+  --ws-footer-bg: #FAFAFB;
+  --ws-panel-bg: #F8F9FA; /* workspace Tasks list panel (Unit 70) */
+  --task-selected-bg: #FDF2F3; /* selected task row beside the Task Details panel (Unit 72) */
+  --ws-attn-border: #EDC77E;
+  --ws-attn-tint: #FFF9EC;
+  --ws-attn-badge: #FFEFCC;
+  --ws-attn-text: #96610A;
+  --ws-crit-border: #EDB1B5;
+  --ws-crit-tint: #FFF6F6;
+  /* Workspace icon containers — restrained pastel tones */
+  --tone-amber-bg: #FDF1DE;
+  --tone-amber-fg: #A8640C;
+  --tone-lavender-bg: #EFEEFB;
+  --tone-lavender-fg: #5853C2;
+  --tone-blue-bg: #E9F0FA;
+  --tone-blue-fg: #3466AD;
+  --tone-teal-bg: #E3F3EE;
+  --tone-teal-fg: #1D7560;
+  --tone-rose-bg: #FCECEE;
+  --tone-rose-fg: #C03A52;
+  --tone-gray-bg: #F0F1F4;
+  --tone-gray-fg: #4A505C;
+}
+
+/* Inter (variable, latin subset, OFL) — served from /public, no CDN. */
+@font-face {
+  font-family: "AuditFlow Inter";
+  src: url("/fonts/inter/inter-latin-wght-normal.woff2") format("woff2-variations"),
+    url("/fonts/inter/inter-latin-wght-normal.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+.font-brand {
+  font-family: var(--font-brand);
+  font-feature-settings: "cv11", "ss01";
+}
+
+/* ── App shell sizing (Unit 67) ─────────────────────────────────────────────
+   --app-sidebar-w drives the sidebar, the fixed header offset and the content
+   padding together, so collapse/expand never misaligns them. */
+.app-shell {
+  --app-header-h: 72px;
+  --app-sidebar-w: 264px;
+}
+.app-shell[data-sidebar="collapsed"] {
+  --app-sidebar-w: 76px;
+}
+/* Task Details docked side panel (Unit 72). The panel sets html[data-task-dock]
+   while docked; the header and page content give up the same width so the task
+   table stays visible and usable beside it. Below 1280px the panel overlays. */
+.app-shell {
+  --app-dock-w: 0px;
+}
+@media (min-width: 1280px) {
+  html[data-task-dock="open"] .app-shell {
+    --app-dock-w: clamp(480px, 36vw, 680px);
+  }
+}
+@media (max-width: 1023px) {
+  .app-shell,
+  .app-shell[data-sidebar="collapsed"] {
+    --app-header-h: 64px;
+    --app-sidebar-w: 0px;
+  }
 }
 
 /* ── Base reset ─────────────────────────────────────────────────────────────── */
@@ -71,4 +191,17 @@ body {
 ::-webkit-scrollbar-thumb {
   background-color: var(--border-strong);
   border-radius: 3px;
+}
+
+/* ── Report printing (Unit 76) ─────────────────────────────────────────────────
+   ReportShell portals a .report-print-root into <body> when Print is clicked; only
+   that node prints (no sidebar, header, filters or buttons). */
+.report-print-root { display: none; }
+@media print {
+  @page { size: A4 landscape; margin: 12mm; }
+  body > *:not(.report-print-root) { display: none !important; }
+  .report-print-root { display: block !important; }
+  html, body { background: #fff !important; height: auto !important; overflow: visible !important; }
+  .report-print-root thead { display: table-header-group; }
+  .report-print-root tr { break-inside: avoid; }
 }

@@ -44,11 +44,30 @@ export class WorkspacesController {
     return this.svc.getOverview(id, user.id as string, roles, dept?.id ?? null);
   }
 
+  /**
+   * Without `paged`: unchanged legacy response (latest 50, role-scoped array).
+   * With `paged=1` (Unit 75): { items, nextCursor, hasMore } with the same role scoping,
+   * plus optional cursor / take (≤100) / order / from / to / entityType / q filters.
+   */
   @Get(':id/activity')
   @RequirePermissions('project.read')
-  getActivity(@Param('id') id: string, @CurrentUser() user: Record<string, unknown>) {
+  getActivity(
+    @Param('id') id: string,
+    @CurrentUser() user: Record<string, unknown>,
+    @Query('paged') paged?: string,
+    @Query('cursor') cursor?: string,
+    @Query('take') take?: string,
+    @Query('order') order?: string,
+    @Query('from') from?: string,
+    @Query('to') to?: string,
+    @Query('entityType') entityType?: string,
+    @Query('q') q?: string,
+  ) {
     const roles = extractUserRoles(user);
     const dept = user.department as { id: string } | null;
+    if (paged === '1' || paged === 'true') {
+      return this.svc.getActivityPage(id, user.id as string, roles, dept?.id ?? null, { cursor, take, order, from, to, entityType, q });
+    }
     return this.svc.getActivity(id, user.id as string, roles, dept?.id ?? null);
   }
 

@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect, useCallback } from 'react';
-import { Loader2, Building2, Users, FolderOpen, ShieldCheck, Info } from 'lucide-react';
+import { Loader2, Building2, Users, FolderOpen, ShieldCheck, Info, AlertTriangle } from 'lucide-react';
 import { apiGet } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
 
@@ -29,7 +29,11 @@ interface WorkspaceRow {
 }
 
 export default function AdminSettingsPage() {
-  const { token } = useAuth();
+  const { token, user } = useAuth();
+  // Technical administration page (System Info, configuration overview): SUPER_ADMIN / IT_ADMIN
+  // only — the same rule as System Health / System Errors and the sidebar's Admin Settings link.
+  // Super Users keep their business administration via /users and /departments.
+  const isAdmin = !!user?.roles?.some((r) => ['SUPER_ADMIN', 'IT_ADMIN'].includes(r));
   const [departments, setDepartments] = useState<Department[]>([]);
   const [users, setUsers] = useState<UserRow[]>([]);
   const [workspaces, setWorkspaces] = useState<WorkspaceRow[]>([]);
@@ -37,7 +41,7 @@ export default function AdminSettingsPage() {
   const [activeTab, setActiveTab] = useState<'overview' | 'departments' | 'system'>('overview');
 
   const load = useCallback(async () => {
-    if (!token) return;
+    if (!token || !isAdmin) return;
     setLoading(true);
     try {
       const [depts, usrs, wss] = await Promise.all([
@@ -53,12 +57,22 @@ export default function AdminSettingsPage() {
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, isAdmin]);
 
   useEffect(() => { load(); }, [load]);
 
   const activeUsers = users.filter((u) => u.isActive).length;
   const activeWorkspaces = workspaces.filter((w) => w.status === 'ACTIVE').length;
+
+  if (!isAdmin) {
+    return (
+      <div className="flex flex-col items-center justify-center gap-4 p-20 text-center">
+        <AlertTriangle className="h-10 w-10" style={{ color: 'var(--state-error)' }} />
+        <p className="font-semibold" style={{ color: 'var(--text-primary)' }}>Access Denied</p>
+        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>Only SUPER_ADMIN and IT_ADMIN can view Admin Settings.</p>
+      </div>
+    );
+  }
 
   const TABS = [
     { key: 'overview' as const, label: 'Overview' },

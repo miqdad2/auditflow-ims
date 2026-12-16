@@ -1,6 +1,20 @@
-import { Injectable } from '@nestjs/common';
+import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { PrismaService } from '../../common/prisma.service';
 import { RealtimeService } from '../realtime/realtime.service';
+import { WorkspacesService } from '../workspaces/workspaces.service';
+import { CRITICAL_SEVERITIES, INBOX_TABS, PREF_GROUPS, TAB_CATEGORIES, isCritical, prefGroupOf, type InboxTab, type PrefGroup } from './notification-groups';
+
+/** Who is reading the inbox — used only to decide which workspace names may be shown. */
+export interface InboxActor { id: string; roles: string[]; deptId: string | null; visibilityMode?: string }
+
+export interface InboxQuery {
+  tab?: string;          // all | unread | critical | tasks | documents | issues | expiry | requests
+  workspaceId?: string;  // a workspace id, or 'none' for notifications without a workspace
+  q?: string;
+  order?: string;        // desc (default) | asc
+  cursor?: string;       // "<createdAt ISO>|<id>" from the previous page
+  take?: string;
+}
 
 // ─── Severity auto-assignment ─────────────────────────────────────────────────
 // If the caller does not specify severity, it is inferred from category.
@@ -84,6 +98,13 @@ export interface CreateNotificationDto {
   workspaceId?: string;
   deepLink?: string;
   deepLinkExtra?: Record<string, string>;  // extra URL params (e.g. fileId)
+  /**
+   * File expiry only. Notifications created before file-specific links (no fileId) named the
+   * file in their message ("File \"<name>\" …"). When the caller knows the name identifies
+   * exactly one current file on the task, it passes that prefix so an UNREAD legacy notification
+   * about the same file still counts as the existing notification (no one-time duplicate).
+   */
+  legacyMessagePrefix?: string;
 }
 
 // ─── Safe emit payload type ───────────────────────────────────────────────────
@@ -108,11 +129,20 @@ export class NotificationsService {
   constructor(
     private prisma: PrismaService,
     private realtime: RealtimeService,
+    // Optional only so existing unit tests can construct the service with two arguments.
+    @Optional() private workspaces?: WorkspacesService,
   ) {}
 
   async create(dto: CreateNotificationDto): Promise<void> {
     try {
-      // Dedup: skip if same recipient+category+entityId already has an unread notification
+      const severity = dto.severity ?? CATEGORY_SEVERITY[dto.category] ?? 'INFO';
+      const deepLink =
+        dto.deepLink ??
+        computeDeepLink(dto.entityType, dto.entityId, dto.workspaceId, dto.deepLinkExtra);
+
+      // Dedup: skip if same recipient+category+entityId already has an unread notification.
+      // File-specific notifications (deepLinkExtra.fileId) dedup per file, so two expired
+      // attachments on one task are two notifications, each opening its own file.
       if (dto.entityId) {
         const existing = await this.prisma.notification.findFirst({
           where: {
@@ -120,15 +150,30 @@ export class NotificationsService {
             category: dto.category,
             entityId: dto.entityId,
             readAt: null,
+            ...(dto.deepLinkExtra?.fileId ? { deepLink: deepLink ?? null } : {}),
           },
         });
         if (existing) return;
+
+        if (dto.deepLinkExtra?.fileId && dto.legacyMessagePrefix) {
+          const legacy = await this.prisma.notification.findFirst({
+            where: {
+              recipientId: dto.recipientId,
+              category: dto.category,
+              entityId: dto.entityId,
+              readAt: null,
+              message: { startsWith: dto.legacyMessagePrefix },
+              OR: [{ deepLink: null }, { NOT: { deepLink: { contains: 'fileId=' } } }],
+            },
+            select: { id: true },
+          });
+          if (legacy) return;
+        }
       }
 
-      const severity = dto.severity ?? CATEGORY_SEVERITY[dto.category] ?? 'INFO';
-      const deepLink =
-        dto.deepLink ??
-        computeDeepLink(dto.entityType, dto.entityId, dto.workspaceId, dto.deepLinkExtra);
+      // Personal preferences: optional groups the recipient switched off are not delivered.
+      // Critical notifications are always delivered. A failed lookup delivers (fail open).
+      if (!isCritical(severity) && !(await this.deliveryAllowed(dto.recipientId, dto.category))) return;
 
       const notification = await this.prisma.notification.create({
         data: {
@@ -207,5 +252,137 @@ export class NotificationsService {
       where: { id, recipientId: userId },
       data:  { readAt: null },
     });
+  }
+
+  // ── Personal preferences ──────────────────────────────────────────────────────
+
+  private async deliveryAllowed(recipientId: string, category: string): Promise<boolean> {
+    const group = prefGroupOf(category);
+    if (!group) return true;
+    try {
+      const pref = await this.prisma.notificationPreference?.findUnique({ where: { userId: recipientId }, select: { disabledGroups: true } });
+      return !pref?.disabledGroups.includes(group);
+    } catch {
+      return true;
+    }
+  }
+
+  async getPreferences(userId: string) {
+    const pref = await this.prisma.notificationPreference.findUnique({ where: { userId }, select: { disabledGroups: true, updatedAt: true } });
+    const off = new Set(pref?.disabledGroups ?? []);
+    return {
+      groups: Object.fromEntries(PREF_GROUPS.map((g) => [g, !off.has(g)])) as Record<PrefGroup, boolean>,
+      // Not user-configurable: no policy allows suppressing critical alerts.
+      criticalAlwaysDelivered: true,
+      updatedAt: pref?.updatedAt?.toISOString() ?? null,
+    };
+  }
+
+  async savePreferences(userId: string, body: unknown) {
+    const groups = (body as { groups?: unknown } | null)?.groups;
+    if (!groups || typeof groups !== 'object' || Array.isArray(groups)) throw new BadRequestException('groups must be an object');
+    const entries = Object.entries(groups as Record<string, unknown>);
+    for (const [k, v] of entries) {
+      if (!(PREF_GROUPS as readonly string[]).includes(k)) throw new BadRequestException(`Unknown preference: ${k}`);
+      if (typeof v !== 'boolean') throw new BadRequestException(`${k} must be true or false`);
+    }
+    const current = await this.getPreferences(userId);
+    const next = { ...current.groups, ...(groups as Record<string, boolean>) };
+    const disabledGroups = PREF_GROUPS.filter((g) => next[g] === false);
+    await this.prisma.notificationPreference.upsert({
+      where: { userId },
+      create: { userId, disabledGroups },
+      update: { disabledGroups },
+    });
+    return this.getPreferences(userId);
+  }
+
+  // ── Paged inbox (?paged=1) ────────────────────────────────────────────────────
+  // Always scoped to the recipient. Filters apply server-side so search and paging cover the
+  // whole inbox, not just a loaded page. Counts are inbox-wide.
+
+  async findPage(actor: InboxActor, q: InboxQuery) {
+    const take = Math.min(Math.max(parseInt(q.take ?? '30', 10) || 30, 1), 50);
+    const dir: 'asc' | 'desc' = q.order === 'asc' ? 'asc' : 'desc';
+    const tab = q.tab || 'all';
+    const base = { recipientId: actor.id };
+    const and: Array<Record<string, unknown>> = [base];
+
+    if (tab === 'unread') and.push({ readAt: null });
+    else if (tab === 'critical') and.push({ severity: { in: CRITICAL_SEVERITIES } });
+    else if ((INBOX_TABS as readonly string[]).includes(tab)) and.push({ category: { in: TAB_CATEGORIES[tab as InboxTab] } });
+    else if (tab !== 'all') throw new BadRequestException('Invalid tab');
+
+    if (q.workspaceId) {
+      if (q.workspaceId === 'none') and.push({ workspaceId: null });
+      else if (/^[A-Za-z0-9_-]{1,64}$/.test(q.workspaceId)) and.push({ workspaceId: q.workspaceId });
+      else throw new BadRequestException('Invalid workspace');
+    }
+
+    // Workspaces whose names this reader may see (current access, not access at send time).
+    const visible = await this.visibleWorkspaces(actor, base);
+    const text = q.q?.trim().slice(0, 100);
+    if (text) {
+      const lc = text.toLowerCase();
+      const wsMatch = [...visible.entries()].filter(([, n]) => n.toLowerCase().includes(lc)).map(([id]) => id);
+      and.push({ OR: [
+        { title: { contains: text, mode: 'insensitive' } },
+        { message: { contains: text, mode: 'insensitive' } },
+        ...(wsMatch.length ? [{ workspaceId: { in: wsMatch } }] : []),
+      ] });
+    }
+
+    if (q.cursor) {
+      const [at, id] = q.cursor.split('|');
+      const d = new Date(at);
+      if (!id || Number.isNaN(d.getTime())) throw new BadRequestException('Invalid cursor');
+      const cmp = dir === 'desc' ? 'lt' : 'gt';
+      and.push({ OR: [{ createdAt: { [cmp]: d } }, { createdAt: d, id: { [cmp]: id } }] });
+    }
+
+    const [rows, total, unread, criticalUnread] = await Promise.all([
+      this.prisma.notification.findMany({
+        where: { AND: and },
+        orderBy: [{ createdAt: dir }, { id: dir }],
+        take: take + 1,
+        select: {
+          id: true, category: true, severity: true, title: true, message: true,
+          entityType: true, entityId: true, workspaceId: true, deepLink: true,
+          readAt: true, createdAt: true,
+        },
+      }),
+      this.prisma.notification.count({ where: base }),
+      this.prisma.notification.count({ where: { ...base, readAt: null } }),
+      this.prisma.notification.count({ where: { ...base, readAt: null, severity: { in: CRITICAL_SEVERITIES } } }),
+    ]);
+    const hasMore = rows.length > take;
+    const items = rows.slice(0, take).map((n) => ({
+      ...n,
+      readAt: n.readAt?.toISOString() ?? null,
+      createdAt: n.createdAt.toISOString(),
+      workspaceName: n.workspaceId ? visible.get(n.workspaceId) ?? null : null,
+      critical: isCritical(n.severity),
+    }));
+    const tail = items[items.length - 1];
+    const hasGeneral = (await this.prisma.notification.count({ where: { ...base, workspaceId: null } })) > 0;
+    return {
+      items,
+      hasMore,
+      nextCursor: hasMore && tail ? `${tail.createdAt}|${tail.id}` : null,
+      counts: { total, unread, criticalUnread },
+      workspaces: [...visible.entries()].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)),
+      hasGeneral,
+    };
+  }
+
+  /** Workspaces referenced by this user's notifications that the user can currently see. */
+  private async visibleWorkspaces(actor: InboxActor, base: { recipientId: string }): Promise<Map<string, string>> {
+    const ids = (await this.prisma.notification.findMany({
+      where: { ...base, workspaceId: { not: null } }, distinct: ['workspaceId'], select: { workspaceId: true },
+    })).map((r) => r.workspaceId as string);
+    if (!ids.length || !this.workspaces) return new Map();
+    const scope = this.workspaces.visibleWorkspaceWhere(actor.id, actor.roles, actor.deptId, actor.visibilityMode ?? 'SELECTED');
+    const ws = await this.prisma.workspace.findMany({ where: { AND: [scope, { id: { in: ids } }] }, select: { id: true, name: true } });
+    return new Map(ws.map((w) => [w.id, w.name]));
   }
 }

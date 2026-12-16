@@ -1,25 +1,38 @@
 'use client';
 
 import { useState, FormEvent } from 'react';
+import { preload } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { Loader2, AlertCircle, Eye, EyeOff } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { apiPost } from '@/lib/api';
 import type { AuthUser } from '@/lib/auth-context';
+import styles from './login.module.css';
+
+const LOGIN_FONT_URL = '/fonts/inter/inter-latin-wght-normal.woff2';
+const HERO_IMAGE_URL = '/images/auditflow-login-hero.webp';
+// Verified public asset (apps/web/public/recafco-logo.png). The /brand/ folder
+// only contains a .gitkeep, so /brand/recafco-logo.png would 404.
+const LOGO_URL = '/recafco-logo.png';
 
 export default function LoginPage() {
   const router   = useRouter();
   const { login } = useAuth();
+
+  // Load the login-only font early to avoid a visible font swap.
+  preload(LOGIN_FONT_URL, { as: 'font', type: 'font/woff2', crossOrigin: 'anonymous' });
 
   const [loginField, setLoginField] = useState('');
   const [password, setPassword]     = useState('');
   const [error, setError]           = useState('');
   const [loading, setLoading]       = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [logoFailed, setLogoFailed] = useState(false);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
+    if (loading) return; // prevent duplicate submissions
     if (!loginField.trim() || !password.trim()) {
       setError('Please enter your email/username and password.');
       return;
@@ -48,160 +61,146 @@ export default function LoginPage() {
   }
 
   return (
-    <div
-      className="flex min-h-screen items-center justify-center px-4"
-      style={{ backgroundColor: 'var(--bg-base)' }}
-    >
-      <div
-        className="w-full max-w-sm rounded-2xl p-8 shadow-sm"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          border: '1px solid var(--border-default)',
-        }}
-      >
-        {/* Brand */}
-        <div className="mb-8 flex flex-col items-center gap-3 text-center">
-          {/* Show real logo if available, else fallback to letter mark */}
-          <div className="relative h-14 w-14">
-            <Image
-              src="/recafco-logo.png"
-              alt="RECAFCO"
-              fill
-              className="rounded-xl object-contain"
-              onError={(e) => {
-                const t = e.currentTarget as HTMLImageElement;
-                t.style.display = 'none';
-                const fb = t.nextElementSibling as HTMLElement | null;
-                if (fb) fb.style.display = 'flex';
-              }}
-            />
-            {/* Fallback letter mark */}
-            <div
-              className="absolute inset-0 hidden items-center justify-center rounded-xl text-white font-bold text-2xl"
-              style={{ backgroundColor: 'var(--sidebar-bg)' }}
-            >
-              R
-            </div>
-          </div>
-
-          <div>
-            <h1
-              className="text-lg font-semibold"
-              style={{ color: 'var(--text-primary)' }}
-            >
-              RECAFCO AuditFlow ISO
-            </h1>
-            <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-              Internal ISO Audit System
+    <main className={styles.root}>
+      {/* ── Left: photographic brand panel ─────────────────────────────── */}
+      <div className={styles.heroCell}>
+        <div className={styles.hero}>
+          <Image
+            src={HERO_IMAGE_URL}
+            alt=""
+            fill
+            priority
+            unoptimized
+            sizes="(max-width: 900px) 100vw, 52vw"
+            className={styles.heroImage}
+          />
+          <div className={styles.heroShade} aria-hidden="true" />
+          <div className={styles.heroBrand}>
+            <span className={styles.heroAccent} aria-hidden="true" />
+            <p className={styles.heroTitle}>
+              AuditFlow <span className={styles.heroTitleLight}>ISO</span>
             </p>
+            <p className={styles.heroSubtitle}>Internal ISO Audit System</p>
           </div>
         </div>
-
-        {/* Form */}
-        <form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="login"
-              className="text-sm font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Email or Username
-            </label>
-            <input
-              id="login"
-              type="text"
-              autoComplete="username"
-              value={loginField}
-              onChange={(e) => setLoginField(e.target.value)}
-              placeholder="admin@recafco.com"
-              required
-              className="w-full rounded-lg px-3 py-2 text-sm outline-none transition-colors"
-              style={{
-                backgroundColor: 'var(--bg-muted)',
-                border: '1px solid var(--border-default)',
-                color: 'var(--text-primary)',
-              }}
-              onFocus={(e) => (e.currentTarget.style.borderColor = 'var(--accent-primary)')}
-              onBlur={(e) => (e.currentTarget.style.borderColor = 'var(--border-default)')}
-            />
-          </div>
-
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="password"
-              className="text-sm font-medium"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              Password
-            </label>
-            <div className="relative">
-              <input
-                id="password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                required
-                className="w-full rounded-lg px-3 py-2 pr-10 text-sm outline-none transition-colors"
-                style={{
-                  backgroundColor: 'var(--bg-muted)',
-                  border: '1px solid var(--border-default)',
-                  color: 'var(--text-primary)',
-                }}
-                onFocus={(e) => (e.currentTarget.style.borderColor = 'var(--accent-primary)')}
-                onBlur={(e) => (e.currentTarget.style.borderColor = 'var(--border-default)')}
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 transition-colors"
-                style={{ color: 'var(--text-muted)' }}
-                tabIndex={-1}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-              >
-                {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-              </button>
-            </div>
-          </div>
-
-          {/* Error */}
-          {error && (
-            <div
-              className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm"
-              style={{
-                backgroundColor: 'var(--state-error-soft)',
-                color: 'var(--state-error)',
-              }}
-              role="alert"
-            >
-              <AlertCircle className="h-4 w-4 shrink-0" />
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex items-center justify-center gap-2 rounded-lg py-2.5 text-sm font-medium text-white transition-colors disabled:opacity-60"
-            style={{ backgroundColor: loading ? 'var(--accent-hover)' : 'var(--accent-primary)' }}
-          >
-            {loading ? (
-              <>
-                <Loader2 className="h-4 w-4 animate-spin" />
-                Signing in…
-              </>
-            ) : (
-              'Sign in'
-            )}
-          </button>
-        </form>
-
-        {/* Footer */}
-        <p className="mt-6 text-center text-xs" style={{ color: 'var(--text-disabled)' }}>
-          For access, contact your IT Administrator.
-        </p>
       </div>
-    </div>
+
+      {/* ── Right: sign-in form ────────────────────────────────────────── */}
+      <div className={styles.formCell}>
+        <div className={styles.formInner}>
+          <div className={styles.logoBox}>
+            {logoFailed ? (
+              <span
+                className="flex h-full w-full items-center justify-center text-lg font-bold"
+                style={{ color: 'var(--login-red)' }}
+              >
+                RECAFCO
+              </span>
+            ) : (
+              <Image
+                src={LOGO_URL}
+                alt="RECAFCO — Since 1976"
+                fill
+                priority
+                sizes="160px"
+                className={styles.logoImage}
+                onError={() => setLogoFailed(true)}
+              />
+            )}
+          </div>
+
+          <h1 className={styles.heading}>Sign in</h1>
+          <p className={styles.description}>
+            Use the login details issued by your administrator.
+          </p>
+
+          <form onSubmit={handleSubmit} className={styles.form} noValidate>
+            <div className={styles.field}>
+              <label htmlFor="login" className={styles.label}>
+                Email or username
+              </label>
+              <input
+                id="login"
+                name="username"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                value={loginField}
+                onChange={(e) => setLoginField(e.target.value)}
+                required
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? 'login-error' : undefined}
+                className={styles.input}
+              />
+            </div>
+
+            <div className={styles.field}>
+              <label htmlFor="password" className={styles.label}>
+                Password
+              </label>
+              <div className={styles.inputWrap}>
+                <input
+                  id="password"
+                  name="password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  required
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? 'login-error' : undefined}
+                  className={`${styles.input} ${styles.inputWithToggle}`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((v) => !v)}
+                  className={styles.toggle}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  aria-controls="password"
+                >
+                  {showPassword ? (
+                    <EyeOff size={24} strokeWidth={1.75} aria-hidden="true" />
+                  ) : (
+                    <Eye size={24} strokeWidth={1.75} aria-hidden="true" />
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {error && (
+              <div id="login-error" className={styles.error} role="alert">
+                <AlertCircle size={18} className={styles.errorIcon} aria-hidden="true" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={loading}
+              aria-busy={loading}
+              className={styles.submit}
+            >
+              {loading ? (
+                <>
+                  <Loader2 size={20} className={styles.spinner} aria-hidden="true" />
+                  Signing in…
+                </>
+              ) : (
+                'Sign in'
+              )}
+            </button>
+          </form>
+
+          <p className={styles.help}>
+            Need access? <strong className={styles.helpStrong}>Contact your IT administrator</strong>
+          </p>
+        </div>
+
+        <p className={styles.copyright}>© {new Date().getFullYear()} RECAFCO</p>
+      </div>
+    </main>
   );
 }

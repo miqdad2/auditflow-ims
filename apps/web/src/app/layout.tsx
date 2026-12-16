@@ -4,8 +4,9 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "RECAFCO AuditFlow ISO",
-    template: "%s | RECAFCO AuditFlow ISO",
+    // Short tab title so it isn't truncated in narrow browser tabs.
+    default: "RCF - AuditFlow ISO",
+    template: "%s | RCF - AuditFlow ISO",
   },
   description: "Internal ISO Audit System for RECAFCO",
 };

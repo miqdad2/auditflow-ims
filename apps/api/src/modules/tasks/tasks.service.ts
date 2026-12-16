@@ -22,6 +22,7 @@ import {
   TaskApprovalStatus,
   FileExpiryStatus,
 } from '@auditflow/shared';
+import { statusChangeTier, isTaskElevated, canApproveTaskRequest, type StatusChangeTier } from './task-review-eligibility';
 
 const ELEVATED_ROLES = ['SUPER_ADMIN', 'IT_ADMIN', 'ISO_MANAGER', 'QHSE_USER', 'SUPER_USER'];
 
@@ -855,10 +856,8 @@ export class TasksService {
     const wsRole      = wsMember?.roleInWorkspace as string | undefined;
     const isWsManager = wsRole === 'OWNER' || wsRole === 'MANAGER';
 
-    let tier: 'ELEVATED' | 'MANAGER' | 'MEMBER';
-    if (isElevated || canManage)  tier = 'ELEVATED';
-    else if (isWsManager)         tier = 'MANAGER';
-    else                          tier = 'MEMBER';
+    // Shared with the dashboards' "Available for my review" count (task-review-eligibility.ts).
+    const tier: StatusChangeTier = statusChangeTier(actorRoles, actorPerms, wsRole);
 
     // ── 4a. Approval state guard for MEMBER tier ─────────────────────────────
     // RETURNED: creator should edit and resubmit via resubmitTask(), not change work status
@@ -1395,19 +1394,19 @@ export class TasksService {
     actorId: string,
     actorRoles: string[],
   ): Promise<void> {
-    const isElevated = actorRoles.some((r) => ELEVATED_ROLES.includes(r));
-    if (isElevated) return;
+    // Decision shared with the dashboards' "Approvals available" count (task-review-eligibility.ts).
+    if (isTaskElevated(actorRoles)) return;
 
     const wsId = task['workspaceId'] as string | null;
     if (!wsId) throw new ForbiddenException('You are not authorized to review this task.');
 
     const memberRole = await this.workspaces.getWorkspaceMemberRole(actorId, wsId);
-    if (memberRole !== 'MANAGER' && memberRole !== 'OWNER') {
+    if (!canApproveTaskRequest(actorRoles, memberRole, false)) {
       throw new ForbiddenException('Only workspace Managers, Owners, or elevated roles can approve or reject tasks.');
     }
 
     // Reviewers cannot approve their own task requests
-    if (task['createdById'] === actorId) {
+    if (!canApproveTaskRequest(actorRoles, memberRole, task['createdById'] === actorId)) {
       throw new ForbiddenException('You cannot approve your own task request.');
     }
   }

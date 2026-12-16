@@ -120,7 +120,9 @@ function isOverdue(dueDate: string | null, status: string, approvalStatus?: stri
 
 type ViewKey =
   | 'all' | 'my' | 'pending-approval' | 'open' | 'unassigned'
-  | 'overdue' | 'awaiting-review' | 'returned' | 'reference' | 'completed';
+  | 'overdue' | 'awaiting-review' | 'returned' | 'reference' | 'completed'
+  // URL-only views used by the dashboards' personal "My work" counts (no tab of their own).
+  | 'my-open' | 'my-overdue';
 
 const NORMAL_VIEWS: { key: ViewKey; label: string }[] = [
   { key: 'open',           label: 'Open' },
@@ -411,6 +413,14 @@ export default function TasksPage() {
       case 'my':
         list = list.filter((t) => t.assignee?.id === user?.id);
         break;
+      // Elevated users load every task (/tasks) → filter to theirs; others load /dashboard/my-tasks,
+      // which already contains only their own tasks (no assignee field).
+      case 'my-open': // = dashboard "Assigned to me": open, approved, non-reference tasks assigned to me
+        list = list.filter((t) => (!isSuperUser || t.assignee?.id === user?.id) && isApproved(t) && OPEN_STATUSES.has(t.status) && !t.isReference);
+        break;
+      case 'my-overdue': // = dashboard "Overdue (mine)"
+        list = list.filter((t) => (!isSuperUser || t.assignee?.id === user?.id) && isApproved(t) && isOverdue(t.dueDate, t.status, t.approvalStatus) && !t.isReference);
+        break;
       case 'pending-approval':
         list = list.filter(isPending);
         break;
@@ -447,7 +457,7 @@ export default function TasksPage() {
       if (aOv !== bOv) return aOv - bOv;
       return STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status);
     });
-  }, [tasks, view, search, filterWsId, user?.id]);
+  }, [tasks, view, search, filterWsId, user?.id, isSuperUser]);
 
   // ─── Summary counts ─────────────────────────────────────────────────────────
   const counts = useMemo(() => {

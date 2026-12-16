@@ -6,8 +6,10 @@ import { useAuth } from '@/lib/auth-context';
 import { AppSidebar } from '@/components/app-sidebar';
 import { AppHeader } from '@/components/app-header';
 import { SocketProvider } from '@/lib/socket-provider';
+import { SidebarProvider, useSidebar } from '@/lib/sidebar-context';
 import { ToastProvider } from '@/lib/toast-provider';
 import { NotificationToastManager } from '@/features/notifications/notification-toast-manager';
+import { UnreadCountProvider } from '@/lib/unread-count-context';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   const router = useRouter();
@@ -48,17 +50,42 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <SocketProvider>
-      <ToastProvider>
-        <div className="flex min-h-screen" style={{ backgroundColor: 'var(--bg-base)' }}>
-          <AppSidebar />
-          <div className="flex flex-1 flex-col pl-60">
-            <AppHeader />
-            <main className="flex-1 overflow-auto pt-14 p-6">{children}</main>
-          </div>
-        </div>
-        {/* Rich notification toasts — outside main flow so they overlay everything */}
-        <NotificationToastManager />
-      </ToastProvider>
+      <UnreadCountProvider>
+        <ToastProvider>
+          <SidebarProvider>
+            <AppShell>{children}</AppShell>
+          </SidebarProvider>
+          {/* Rich notification toasts — outside main flow so they overlay everything */}
+          <NotificationToastManager />
+        </ToastProvider>
+      </UnreadCountProvider>
     </SocketProvider>
+  );
+}
+
+// Shell sizing comes from --app-sidebar-w / --app-header-h (globals.css), so the
+// sidebar, fixed header and content offset always move together.
+function AppShell({ children }: { children: React.ReactNode }) {
+  const { collapsed } = useSidebar();
+  return (
+    <div
+      className="app-shell flex min-h-screen"
+      data-sidebar={collapsed ? 'collapsed' : 'expanded'}
+      style={{ backgroundColor: 'var(--bg-base)' }}
+    >
+      <AppSidebar />
+      <div
+        className="flex min-w-0 flex-1 flex-col transition-[padding] duration-200"
+        style={{ paddingLeft: 'var(--app-sidebar-w)', paddingRight: 'var(--app-dock-w, 0px)' }}
+      >
+        <AppHeader />
+        <main
+          className="min-w-0 flex-1 overflow-auto p-4 sm:p-6"
+          style={{ paddingTop: 'calc(var(--app-header-h) + 1.5rem)' }}
+        >
+          {children}
+        </main>
+      </div>
+    </div>
   );
 }

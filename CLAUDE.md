@@ -301,6 +301,12 @@ Critical notification failures should be logged.
 
 Avoid duplicate notifications for the same event and recipient.
 
+## Navigation Rule (Action Center removed)
+
+The main sidebar is: Dashboard, ISO Workspaces, Notifications, Reports, then the role-gated Admin Settings / Administration group (User Management, Departments, System Health, System Errors).
+
+Do not reintroduce a standalone Action Center (or any "alerts center" style module). Operational attention is shown in the Dashboard's **Requires Attention** section, built from the existing authoritative counts, and every action links directly to the workspace view that resolves it. `/action-center` is a retired route that only redirects.
+
 ## UI Rules
 
 The UI must feel like a professional internal enterprise workspace.

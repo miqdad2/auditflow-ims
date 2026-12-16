@@ -4,11 +4,12 @@ import { useState, useEffect, useCallback, useMemo, useRef, use } from 'react';
 import {
   Plus, Loader2, ArrowLeft, ListTodo, CheckSquare, FileText, Users,
   Trash2, X, MoreHorizontal, Copy, ClipboardCopy, Move, Eye,
-  Activity, LayoutDashboard, ChevronDown, ChevronUp, ChevronsUp, ChevronsDown,
-  Search, Lock, Globe, Building2,
-  AlertTriangle, AlertCircle, CheckCircle2, Clock, FileCheck, RefreshCw,
-  ShieldAlert, Wifi, WifiOff, UserCircle, TrendingUp, Pencil, Settings,
+  LayoutGrid, ListChecks, History, ChevronDown, ChevronUp, ChevronsUp, ChevronsDown,
+  Search,
+  AlertTriangle, AlertCircle, Clock, FileCheck, RefreshCw,
+  ShieldAlert, UserCircle, Pencil, Settings,
   MessageSquare, GitBranch, Download,
+  Layers, Check, GripVertical, ArrowDownWideNarrow, CalendarDays, ChevronRight,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -16,101 +17,46 @@ import { apiGet, apiPostAuth, apiPatchAuth, apiDeleteAuth, ApiError } from '@/li
 import { useAuth } from '@/lib/auth-context';
 import { useWorkspaceSocket, useSocket } from '@/lib/socket-provider';
 import { useToast } from '@/lib/toast-provider';
-import { StatusBadge, PriorityBadge, WorkspaceOpStatusBadge, ExpiryBadge, type FileExpiryStatus } from '@/components/status-badge';
+import type { FileExpiryStatus } from '@/components/status-badge';
 import { CreateTaskListModal } from '@/features/workspaces/create-task-list-modal';
+import { HeaderSlot } from '@/components/header-slot';
+import {
+  WorkspaceHeaderIdentity, NeedsAttentionPanel, TaskSummaryPanel, RecentActivityPanel,
+  WorkspaceDetailsPanel, OverviewSkeleton, OverviewError, type OverviewAction,
+} from '@/features/workspaces/workspace-overview';
+import { SelectButton } from '@/features/workspaces/workspace-listing';
+import {
+  taskListIcon, computeListProgress, countExpiry, ListProgressPanel, ExpirySummaryPanel,
+  TaskStatusPill, PriorityBars, Avatar, ExpiryIndicator, DaysLeft, FilterTab, EmptyState,
+  TableSkeleton, TH, TD, type ExpiryKind,
+} from '@/features/workspaces/workspace-tasks-ui';
 import { CreateTaskModal } from '@/features/workspaces/create-task-modal';
-import { TaskDetailPanel } from '@/features/workspaces/task-detail-panel';
+import { WorkspaceMembersTab } from '@/features/workspaces/workspace-members-tab';
+import { WorkspaceActivityTab, DEFAULT_ACTIVITY_VIEW, type ActivityViewState } from '@/features/workspaces/workspace-activity-tab';
+import type { WorkspaceMember, DirectoryUser } from '@/features/workspaces/workspace-members-ui';
+import { TaskDetailPanel, type TaskPanelNavigation, type TaskPanelMenuAction } from '@/features/workspaces/task-detail-panel';
 import { WorkspaceDocumentsTab } from '@/features/workspaces/workspace-documents-tab';
 import { WorkspaceNcrTab } from '@/features/workspaces/workspace-ncr-tab';
 import type {
   WorkspaceDetail, TaskListSummary, TaskSummary,
-  WorkspaceOverviewData, WorkspaceActivityEntry, ExpiryFileRow,
+  WorkspaceOverviewData, ExpiryFileRow,
 } from '@/features/workspaces/types';
 
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 
 type WorkspaceTab = 'overview' | 'tasks' | 'members' | 'activity' | 'documents' | 'ncr';
+// Unit 70 — Tasks tab chrome
+const RED_BTN = 'inline-flex h-[42px] shrink-0 items-center justify-center gap-[8px] rounded-[9px] bg-[var(--dash-accent)] px-[18px] text-[15px] font-semibold text-white transition-colors hover:bg-[var(--nav-active-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)] focus-visible:ring-offset-2';
+const GHOST_BTN = 'inline-flex h-[38px] items-center gap-[8px] rounded-[9px] border border-[var(--dash-border)] bg-white px-[14px] text-[14px] font-medium text-[var(--dash-text)] hover:border-[var(--border-strong)]';
+const ICON_BTN = 'inline-flex h-[32px] w-[32px] items-center justify-center rounded-[7px] text-[var(--dash-icon)] transition-colors hover:bg-white hover:text-[var(--dash-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)]';
+const NOTE = 'mb-[12px] flex items-center justify-between gap-3 rounded-[10px] border border-[var(--dash-border)] bg-white px-[14px] py-[9px] text-[13.5px] text-[var(--dash-text-label)]';
+// Unit 70b — sticky actions column (solid background so scrolled cells never show through)
+const STICKY_HEAD = 'sticky right-0 z-[2] bg-[var(--dash-table-head)] shadow-[-10px_0_10px_-10px_rgba(16,24,40,0.18)]';
+const STICKY_CELL = 'sticky right-0 z-[2] bg-white shadow-[-10px_0_10px_-10px_rgba(16,24,40,0.18)] group-hover:bg-[var(--dash-table-head)]';
+const TAG = 'inline-flex shrink-0 items-center rounded-[6px] px-[7px] py-[1px] text-[11.5px] font-medium';
+const CHIP = (active: boolean) => `inline-flex h-[28px] items-center rounded-full px-[11px] text-[12.5px] font-medium transition-colors ${active ? 'bg-[var(--dash-red-soft)] text-[var(--dash-red-text)]' : 'border border-[var(--dash-border)] bg-white text-[var(--dash-text-label)] hover:border-[var(--border-strong)]'}`;
+
 type TaskFilter = 'all' | 'mine' | 'overdue' | 'unassigned' | 'waiting_review' | 'returned' | 'reference' | 'completed' | 'pending_approval';
-
-interface WorkspaceMember {
-  id: string;
-  roleInWorkspace: string;
-  createdAt: string;
-  user: {
-    id: string;
-    fullName: string;
-    email: string;
-    department: { id: string; name: string } | null;
-    userRoles: Array<{ role: { name: string; displayName: string } }>;
-  };
-}
-
-interface UserOption { id: string; fullName: string; email: string; }
-
-const ROLE_LABELS: Record<string, string> = {
-  OWNER: 'Owner', MANAGER: 'Manager', MEMBER: 'Member', VIEWER: 'Viewer',
-};
-
-const ACTION_LABELS: Record<string, string> = {
-  CREATED: 'Created', UPDATED: 'Updated', DELETED: 'Deleted',
-  MEMBER_ADDED: 'Added member to', MEMBER_REMOVED: 'Removed member from',
-  MEMBER_UPDATED: 'Updated member role in',
-  UPLOADED: 'Uploaded file to', DOWNLOADED: 'Downloaded file from',
-  APPROVED: 'Approved', REJECTED: 'Rejected', SUBMITTED: 'Submitted',
-  VERIFIED: 'Verified', CLOSED: 'Closed',
-};
-
-const ENTITY_LABELS: Record<string, string> = {
-  PROJECT: 'Workspace', TASK: 'Task', PAGE: 'Page',
-  DOCUMENT: 'Document', NCR_CAPA: 'Issue', FILE_ATTACHMENT: 'File',
-};
-
-function EntityIcon({ type }: { type: string }) {
-  const cls = 'h-3.5 w-3.5 flex-shrink-0';
-  if (type === 'PROJECT') return <Building2 className={cls} />;
-  if (type === 'TASK') return <CheckSquare className={cls} />;
-  if (type === 'PAGE') return <FileText className={cls} />;
-  if (type === 'DOCUMENT') return <FileCheck className={cls} />;
-  if (type === 'NCR_CAPA') return <AlertTriangle className={cls} />;
-  if (type === 'FILE_ATTACHMENT') return <FileText className={cls} />;
-  return <Activity className={cls} />;
-}
-
-function VisibilityBadge({ visibility }: { visibility: string }) {
-  const map: Record<string, { label: string; icon: React.ReactNode }> = {
-    ORGANIZATION: { label: 'Organization', icon: <Globe className="h-3 w-3" /> },
-    DEPARTMENT: { label: 'Department', icon: <Building2 className="h-3 w-3" /> },
-    PRIVATE: { label: 'Private', icon: <Lock className="h-3 w-3" /> },
-  };
-  const entry = map[visibility] ?? { label: visibility, icon: null };
-  return (
-    <span className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium"
-      style={{ borderColor: 'var(--border-default)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-subtle)' }}>
-      {entry.icon}{entry.label}
-    </span>
-  );
-}
-
-function SummaryCard({ title, children, accent }: { title: string; children: React.ReactNode; accent?: string }) {
-  return (
-    <div className="rounded-xl border p-4" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-      <p className="mb-3 pl-2 text-[11px] font-semibold uppercase tracking-wide"
-        style={{ color: 'var(--text-muted)', borderLeft: `3px solid ${accent ?? 'var(--accent-primary)'}` }}>
-        {title}
-      </p>
-      {children}
-    </div>
-  );
-}
-
-function KpiRow({ label, value, color }: { label: string; value: number; color?: string }) {
-  return (
-    <div className="flex items-center justify-between py-0.5">
-      <span className="text-xs" style={{ color: 'var(--text-secondary)' }}>{label}</span>
-      <span className="text-sm font-semibold" style={{ color: color ?? 'var(--text-primary)' }}>{value}</span>
-    </div>
-  );
-}
 
 function relativeTime(iso: string) {
   const diff = Date.now() - new Date(iso).getTime();
@@ -183,6 +129,9 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   const urlFileId  = searchParams.get('fileId');
   // URL-driven Issues & Actions tab: ?ncr=:id (from notification deep-link)
   const urlNcrId   = searchParams.get('ncr');
+  // Dashboard "Requires Attention" deep link: ?attention=<kind> — applied once, through the
+  // same handlers the Overview's Workspace Status actions use (no new workflow).
+  const urlAttention = searchParams.get('attention');
 
   // Core
   const [workspace, setWorkspace] = useState<WorkspaceDetail | null>(null);
@@ -198,7 +147,7 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   selectedListIdRef.current = selectedListId;
 
   const [tasks, setTasks]           = useState<TaskSummary[]>([]);
-  const [tasksLoading, setTasksLoading] = useState(false);
+  const [, setTasksLoading] = useState(false); // loading view now keyed on tasksLoadedFor (Unit 70)
   const [tasksError, setTasksError]     = useState('');
   // Default filter: My Tasks for non-elevated/non-manager users (Part 25); managers/elevated default to All
   const [taskFilter, setTaskFilter] = useState<TaskFilter>('all'); // adjusted after auth loads
@@ -218,12 +167,31 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   const [expiryFilesLoading, setExpiryFilesLoading] = useState(false);
   const [expiryFilesError, setExpiryFilesError]     = useState('');
   const [createTaskInitialTitle, setCreateTaskInitialTitle] = useState<string | undefined>(undefined);
+  // Unit 70: explicit target list for task creation (All Lists has no single list)
+  const [createTaskListId, setCreateTaskListId] = useState<string | null>(null);
+  const [showListPicker, setShowListPicker]       = useState(false);
+  const [showListHeaderMenu, setShowListHeaderMenu] = useState(false);
+  const [expiryFilesLoaded, setExpiryFilesLoaded] = useState(false);
+  const [tasksLoadedFor, setTasksLoadedFor]       = useState<string | null>(null);
+  const listPickerRef     = useRef<HTMLDivElement | null>(null);
+  const listHeaderMenuRef = useRef<HTMLDivElement | null>(null);
+  const taskSearchRef     = useRef<HTMLInputElement | null>(null);
   const [openMenuId, setOpenMenuId]         = useState<string | null>(null);
   const [moveTaskId, setMoveTaskId]         = useState<string | null>(null);
   const [moveTargetListId, setMoveTargetListId] = useState('');
   const [moveLoading, setMoveLoading]       = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const [selectedTaskId, setSelectedTaskId]     = useState<string | null>(null);
+  // Unit 72: Task Details presentation. Expanded = wide overlay; otherwise the panel docks
+  // beside the table from 1280px (same breakpoint as TaskDetailPanel's DOCK_QUERY).
+  const [taskPanelExpanded, setTaskPanelExpanded] = useState(false);
+  const [isDockWide, setIsDockWide] = useState(() => typeof window !== 'undefined' && window.matchMedia('(min-width: 1280px)').matches);
+  useEffect(() => {
+    const mq = window.matchMedia('(min-width: 1280px)');
+    const onChange = () => setIsDockWide(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
   // Stable ref for selectedTaskId — same pattern as selectedListIdRef
   const selectedTaskIdRef = useRef<string | null>(null);
   selectedTaskIdRef.current = selectedTaskId;
@@ -235,12 +203,10 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   // Members
   const [members, setMembers]           = useState<WorkspaceMember[]>([]);
   const [membersLoading, setMembersLoading] = useState(false);
-  const [allUsers, setAllUsers]         = useState<UserOption[]>([]);
+  const [membersError, setMembersError] = useState<'none' | 'forbidden' | 'failed'>('none');
+  // Unit 74: active users for the Add member drawer (null = loading, 'error' = failed).
+  const [allUsers, setAllUsers]         = useState<DirectoryUser[] | null | 'error'>(null);
   const [showAddMember, setShowAddMember] = useState(false);
-  const [addUserId, setAddUserId]       = useState('');
-  const [addRoleInWs, setAddRoleInWs]   = useState('MEMBER');
-  const [addMemberLoading, setAddMemberLoading] = useState(false);
-  const [roleChangeLoading, setRoleChangeLoading] = useState<string | null>(null);
 
   // Department assignment modal (for DEPARTMENT_NOT_ASSIGNED setup reason)
   const [showAssignDeptModal, setShowAssignDeptModal]     = useState(false);
@@ -253,18 +219,18 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   const [overview, setOverview]           = useState<WorkspaceOverviewData | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(false);
   const [overviewStale, setOverviewStale] = useState(false);
+  const [overviewError, setOverviewError] = useState(false);
 
   // Activity
-  const [activity, setActivity]           = useState<WorkspaceActivityEntry[]>([]);
-  const [activityLoading, setActivityLoading] = useState(false);
-  const [activityError, setActivityError]     = useState('');
+  // Unit 75: the Activity tab loads its own paged data; the page keeps its filters (so View → back
+  // returns to the same view) and the live "new activity" flag set by workspace socket events.
+  const [activityView, setActivityView]       = useState<ActivityViewState>(DEFAULT_ACTIVITY_VIEW);
   const [activityStale, setActivityStale]     = useState(false);
-  const [activitySearch, setActivitySearch]         = useState('');
-  const [activityEntityFilter, setActivityEntityFilter] = useState('');
+  const clearActivityStale = useCallback(() => setActivityStale(false), []);
+  // Issue opened from Activity → View (consumed when its detail panel closes)
+  const [ncrOpenId, setNcrOpenId]             = useState<string | null>(null);
 
   // Member search / filter
-  const [memberSearch, setMemberSearch]         = useState('');
-  const [memberRoleFilter, setMemberRoleFilter] = useState('');
 
   // Task-list rename
   const [renamingListId, setRenamingListId] = useState<string | null>(null);
@@ -294,6 +260,8 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   const [docsRefreshKey, setDocsRefreshKey] = useState(0);
   const [docsStale, setDocsStale]           = useState(false);
   const [ncrRefreshKey, setNcrRefreshKey]   = useState(0);
+  // Unit 73: Quick add → Raise issue opens the Issues tab's drawer.
+  const [raiseIssueKey, setRaiseIssueKey]   = useState(0);
   const [ncrStale, setNcrStale]             = useState(false);
 
   // Debounced workspace refresh — keeps workspace.metrics and header chips fresh
@@ -326,7 +294,6 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   const canManageWs      = isElevatedAccess || ['OWNER', 'MANAGER'].includes(myWsRole ?? '');
 
   const isSuperAdmin     = (user?.roles as string[] | undefined)?.includes('SUPER_ADMIN') ?? false;
-  const canManage        = (user?.permissions?.includes('project.create') ?? false) || canCollaborate;
   const canManageMembers = (user?.permissions?.includes('project.update') ?? false) || canManageWs;
   // Permanent deletion is SUPER_ADMIN only — backend enforces this; frontend mirrors for UX
   const canDeleteTask    = isSuperAdmin;
@@ -354,6 +321,10 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   // Whether we've already applied the URL task / NCR deep-link (to run only once)
   const urlTaskAppliedRef = useRef(false);
   const urlNcrAppliedRef  = useRef(false);
+  const urlAttentionAppliedRef = useRef(false);
+  // Initial filters handed to the Documents / Issues tabs by an ?attention= deep link.
+  const [attentionDocStatus, setAttentionDocStatus] = useState<string | undefined>(undefined);
+  const [attentionIssueFilter, setAttentionIssueFilter] = useState<{ overdueOnly: boolean; status: string } | null>(null);
 
   // Close menus on outside click
   useEffect(() => {
@@ -466,6 +437,7 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
       if (selectedListIdRef.current !== listId) return;
       // Root tasks only — subtasks are displayed inside their parent task detail panel.
       setTasks(data.filter((t) => t.parentTaskId === null));
+      setTasksLoadedFor(listId);
     } catch (err) {
       if (selectedListIdRef.current === listId) {
         setTasksError(err instanceof Error ? err.message : 'Failed to load tasks.');
@@ -492,6 +464,7 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
         token,
       );
       setExpiryFiles(data);
+      setExpiryFilesLoaded(true);
     } catch (err) {
       setExpiryFilesError(err instanceof Error ? err.message : 'Failed to load expiry review data.');
     } finally {
@@ -505,9 +478,19 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
     try {
       const data = await apiGet<WorkspaceMember[]>(`/workspaces/${workspaceId}/members`, token);
       setMembers(data);
-    } catch { /* ignore */ }
+      setMembersError('none');
+    } catch (err) {
+      // A failed load is an error state, never an empty member list.
+      setMembersError(err instanceof ApiError && err.statusCode === 403 ? 'forbidden' : 'failed');
+    }
     finally { setMembersLoading(false); }
   }, [token, workspaceId]);
+
+  const loadDirectoryUsers = useCallback(() => {
+    if (!token) return;
+    setAllUsers(null);
+    apiGet<DirectoryUser[]>('/users/search?isActive=true', token).then(setAllUsers).catch(() => setAllUsers('error'));
+  }, [token]);
 
   const loadOverview = useCallback(async () => {
     if (!token) return;
@@ -516,23 +499,10 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
     try {
       const data = await apiGet<WorkspaceOverviewData>(`/workspaces/${workspaceId}/overview`, token);
       setOverview(data);
+      setOverviewError(false);
       setLastOverviewRefresh(new Date());
-    } catch { /* ignore */ }
+    } catch { setOverviewError(true); }
     finally { setOverviewLoading(false); }
-  }, [token, workspaceId]);
-
-  const loadActivity = useCallback(async () => {
-    if (!token) return;
-    setActivityLoading(true);
-    setActivityError('');
-    setActivityStale(false);
-    try {
-      const data = await apiGet<WorkspaceActivityEntry[]>(`/workspaces/${workspaceId}/activity`, token);
-      setActivity(data);
-    } catch (err) {
-      setActivityError(err instanceof Error ? err.message : 'Failed to load activity.');
-    }
-    finally { setActivityLoading(false); }
   }, [token, workspaceId]);
 
   // Debounced workspace refresh — prevents N+1 on rapid events (spec Parts 10-12).
@@ -549,13 +519,41 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   useEffect(() => { if (selectedListId) void loadTasks(); }, [loadTasks, selectedListId]);
   // Fetch the flat expiry-file list only while actually reviewing expiry — avoids an extra
   // request on every normal Tasks-tab visit. Independent of selectedListId (always workspace-wide).
-  useEffect(() => { if (expiryFilter !== 'all') void loadExpiryFiles(); }, [loadExpiryFiles, expiryFilter]);
+  // Unit 70: also load while the Tasks tab is open (Expiry dates summary), and refresh
+  // whenever the workspace summary refreshes (uploads/renewals change expiry state).
+  useEffect(() => { if (activeTab === 'tasks' || expiryFilter !== 'all') void loadExpiryFiles(); }, [loadExpiryFiles, expiryFilter, activeTab, workspace]);
+  // "/" focuses task search (ignored while typing in any field).
+  useEffect(() => {
+    if (activeTab !== 'tasks') return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
+      e.preventDefault();
+      taskSearchRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [activeTab]);
+  useEffect(() => {
+    if (!showListPicker && !showListHeaderMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (listPickerRef.current && !listPickerRef.current.contains(t)) setShowListPicker(false);
+      if (listHeaderMenuRef.current && !listHeaderMenuRef.current.contains(t)) setShowListHeaderMenu(false);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') { setShowListPicker(false); setShowListHeaderMenu(false); } };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey); };
+  }, [showListPicker, showListHeaderMenu]);
 
   // Set default task filter based on role: Members default to "My Tasks"; elevated/managers default to "All".
   // Only set on initial workspace load (once workspace.myRole is known) and not when a URL deep-link overrides.
   useEffect(() => {
     if (!workspace) return;
     if (urlTaskId) return; // deep-link: keep 'all' so the specific task list is visible
+    if (urlAttention) return; // ?attention= sets its own filter
     const defaultFilter = (!isElevatedAccess && myWsRole === 'MEMBER') ? 'mine' : 'all';
     setTaskFilter(defaultFilter);
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -574,6 +572,34 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
       .catch(() => {}); // graceful — task detail still opens even if list select fails
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [workspace, urlTaskId, token]);
+  // Apply a dashboard Requires Attention deep link (?attention=<kind>) once the workspace is known.
+  // UI permissions are checked here only for presentation; the server re-checks every action.
+  useEffect(() => {
+    if (!urlAttention || !workspace || urlAttentionAppliedRef.current) return;
+    urlAttentionAppliedRef.current = true;
+    const taskView = (filter: Extract<OverviewAction, { kind: 'tasks' }>['filter']) => handleOverviewAction({ kind: 'tasks', filter, allLists: true });
+    switch (urlAttention) {
+      case 'expired-files':      openExpiryReview('expired'); break;
+      case 'expiring-files':     openExpiryReview('expiring_soon'); break;
+      case 'missing-expiry':     openExpiryReview('missing'); break;
+      case 'overdue-tasks':      taskView('overdue'); break;
+      case 'unassigned-tasks':   taskView('unassigned'); break;
+      case 'awaiting-review':    taskView('waiting_review'); break;
+      case 'pending-approval':   taskView('pending_approval'); break;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- applies a one-time URL deep link, like ?task= / ?ncr=
+      case 'documents-review':   setAttentionDocStatus('UNDER_REVIEW'); setActiveTab('documents'); break;
+      case 'overdue-issues':     setAttentionIssueFilter({ overdueOnly: true, status: '' }); setActiveTab('ncr'); break;
+      case 'issues-verification': setAttentionIssueFilter({ overdueOnly: false, status: 'SUBMITTED' }); setActiveTab('ncr'); break;
+      case 'no-members':         setActiveTab('members'); break;
+      // Super User dashboard (scoped KPIs / activity rows): open the tab, existing default filters.
+      case 'tasks':              taskView('all'); break;
+      case 'issues':             handleOverviewAction({ kind: 'tab', tab: 'ncr' }); break;
+      case 'activity':           handleOverviewAction({ kind: 'tab', tab: 'activity' }); break;
+      case 'no-department':      if (canManageWs) handleOverviewAction({ kind: 'assign-dept' }); break;
+      default: break; // unknown value: stay on Overview
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace, urlAttention]);
   // Auto-switch to Issues tab from URL deep-link (?ncr=:id)
   useEffect(() => {
     if (!urlNcrId || !workspace || urlNcrAppliedRef.current) return;
@@ -583,12 +609,11 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   }, [workspace, urlNcrId]);
 
   useEffect(() => { if (activeTab === 'overview') void loadOverview(); }, [activeTab, loadOverview]);
-  useEffect(() => { if (activeTab === 'activity') void loadActivity(); }, [activeTab, loadActivity]);
   useEffect(() => {
     if (activeTab === 'members') {
       void loadMembers();
       if (canManageMembers && token)
-        apiGet<UserOption[]>('/users/search?isActive=true', token).then(setAllUsers).catch(() => {});
+        loadDirectoryUsers();
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
@@ -630,11 +655,11 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
     return list;
   }, [tasks, taskFilter, taskSearch, taskSort, expiryFilter, selectedListId, expiryListScope, user?.id]);
 
-  function expiryFilterCount(f: Exclude<ExpiryFilter, 'all'>) {
-    if (f === 'expired')        return tasks.filter((t) => t.fileExpiry?.status === 'EXPIRED').length;
-    if (f === 'expiring_soon')  return tasks.filter((t) => t.fileExpiry?.status === 'EXPIRING_SOON').length;
-    return tasks.filter((t) => t.fileExpiry?.status === 'MISSING_EXPIRY_DATE').length;
-  }
+
+  // ── Task Details panel (Unit 72) ───────────────────────────────────────────
+  // The panel belongs to the Tasks tab — it is only rendered there (see the mount below).
+  /** Docked beside the table: the table shows its compact column set (restored on close). */
+  const compactTable = !!selectedTaskId && activeTab === 'tasks' && isDockWide && !taskPanelExpanded;
 
   // Task-list breakdown for the expiry review chips (req. #8) — counts FILES, not tasks,
   // from the flat expiryFiles dataset, so "LAB: 18" means 18 files, matching Workspace
@@ -684,6 +709,13 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
       return (a.daysLeft ?? Infinity) - (b.daysLeft ?? Infinity);
     });
   }, [expiryFiles, expiryFilter, selectedListId, expiryListScope, taskSearch]);
+
+  // Unit 70 — left-panel data. Progress uses the loaded rows for the selected scope
+  // (never search/filter results); expiry counts use the same file rows as the review.
+  const listProgress = useMemo(() => computeListProgress(tasks), [tasks]);
+  const scopeExpiryCounts = useMemo(() => countExpiry(
+    selectedListId === ALL_LISTS_ID ? expiryFiles : expiryFiles.filter((f) => f.task?.taskList?.id === selectedListId),
+  ), [expiryFiles, selectedListId]);
 
   function filterCount(f: TaskFilter) {
     const now = nowRef.current;
@@ -954,68 +986,6 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
     }
   }
 
-  async function handleAddMember(e: React.FormEvent) {
-    e.preventDefault();
-    if (!token || !addUserId) return;
-    setAddMemberLoading(true);
-    try {
-      await apiPostAuth(`/workspaces/${workspaceId}/members`, { userId: addUserId, roleInWorkspace: addRoleInWs }, token);
-      setShowAddMember(false);
-      setAddUserId('');
-      setAddRoleInWs('MEMBER');
-      await loadMembers();
-    } catch (err) { alert(err instanceof Error ? err.message : 'Failed to add member'); }
-    finally { setAddMemberLoading(false); }
-  }
-
-  async function handleChangeRole(memberId: string, newRole: string) {
-    if (!token) return;
-    setRoleChangeLoading(memberId);
-    try {
-      await apiPatchAuth(`/workspaces/${workspaceId}/members/${memberId}`, { roleInWorkspace: newRole }, token);
-      setMembers((prev) => prev.map((m) => m.id === memberId ? { ...m, roleInWorkspace: newRole } : m));
-      showToast('Workspace role updated');
-    } catch (err) { showToast(err instanceof Error ? err.message : 'Failed to update role'); }
-    finally { setRoleChangeLoading(null); }
-  }
-
-  async function handleRemoveMember(memberId: string) {
-    if (!token) return;
-
-    // Check active-task impact before prompting
-    let impactMsg = 'Remove this member from the workspace?\n\nThis will revoke their access to all tasks, documents, and issues in this workspace.';
-    let taskHandling: 'leave-unassigned' | undefined;
-    try {
-      const impact = await apiGet<{ activeTaskCount: number; userFullName: string }>(
-        `/workspaces/${workspaceId}/members/${memberId}/impact`, token);
-      if (impact.activeTaskCount > 0) {
-        const decision = confirm(
-          `Remove ${impact.userFullName} from the workspace?\n\n` +
-          `⚠ Warning: This member has ${impact.activeTaskCount} active assigned task(s).\n\n` +
-          `These tasks will be left unassigned if you proceed.\n\n` +
-          `Click OK to remove and leave tasks unassigned.\nClick Cancel to keep this member.`
-        );
-        if (!decision) return;
-        taskHandling = 'leave-unassigned';
-      } else {
-        if (!confirm(impactMsg)) return;
-      }
-    } catch {
-      if (!confirm(impactMsg)) return;
-    }
-
-    try {
-      const url = taskHandling
-        ? `/workspaces/${workspaceId}/members/${memberId}?taskHandling=${taskHandling}`
-        : `/workspaces/${workspaceId}/members/${memberId}`;
-      const result = await apiDeleteAuth<{ success: boolean; activeTasksUnassigned: number }>(url, token);
-      setMembers((prev) => prev.filter((m) => m.id !== memberId));
-      showToast(result.activeTasksUnassigned > 0
-        ? `Member removed — ${result.activeTasksUnassigned} task(s) left unassigned`
-        : 'Member removed');
-    } catch (err) { showToast(err instanceof Error ? err.message : 'Failed to remove member'); }
-  }
-
   async function handleAssignDepartment(e: React.FormEvent) {
     e.preventDefault();
     if (!token || !selectedDeptId) return;
@@ -1184,25 +1154,65 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
     return new Date(iso).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   }
 
-  function formatDaysLeft(daysLeft: number | null) {
-    if (daysLeft === null) return '—';
-    if (daysLeft < 0) return `Expired ${Math.abs(daysLeft)} day${Math.abs(daysLeft) !== 1 ? 's' : ''} ago`;
-    if (daysLeft === 0) return 'Expires today';
-    return `Expires in ${daysLeft} day${daysLeft !== 1 ? 's' : ''}`;
-  }
 
   // Root-cause fix for the Workspace Status "Review" action and the "Files" summary chip:
   // both previously just switched tabs with no filter applied — and even then, the Tasks tab
   // stayed scoped to whichever single task list happened to be selected (often the first list),
   // so a workspace-wide "18 files expired" could show 0 results. Forcing ALL_LISTS_ID here is
   // what actually fixes the mismatch — expiry filter/sort/banner alone were not enough.
-  function openExpiryReview(status: 'expired' | 'expiring_soon') {
+  function listMenuItems(tl: TaskListSummary, idx: number) {
+    const items: Array<{ label: string; icon: React.ElementType; act: () => void; danger?: boolean; disabled?: boolean }> = [
+      { label: 'Rename', icon: Pencil, act: () => { setRenamingListId(tl.id); setRenameValue(tl.name); setOpenListMenuId(null); } },
+    ];
+    if (displayedTaskLists.length > 1 && idx > 0) items.push({ label: 'Move up', icon: ChevronUp, disabled: listReorderSaving, act: () => { setOpenListMenuId(null); void moveListUp(tl.id); } });
+    if (displayedTaskLists.length > 1 && idx >= 0 && idx < displayedTaskLists.length - 1) items.push({ label: 'Move down', icon: ChevronDown, disabled: listReorderSaving, act: () => { setOpenListMenuId(null); void moveListDown(tl.id); } });
+    if (isSuperAdmin) items.push({ label: 'Delete list', icon: Trash2, danger: true, act: () => { setOpenListMenuId(null); handleDeleteTaskList(tl.id); } });
+    return items;
+  }
+
+  function openExpiryReview(status: 'expired' | 'expiring_soon' | 'missing') {
     setActiveTab('tasks');
     setSelectedListId(ALL_LISTS_ID);
     setExpiryListScope(null);
     setExpiryFilter(status);
     setTaskSort('expiry-urgency');
     setShowExpiryBanner(true);
+  }
+
+  // Overview actions (Unit 69) — every action reuses an existing workflow.
+  // Task-count actions open All Lists so the results match the workspace-wide
+  // counts shown on the Overview (same reasoning as openExpiryReview above).
+  const overviewPerms = {
+    canManageWs,
+    canAssignTasks,
+    canUploadDocument,
+    canSeeMembers: isElevatedAccess || !!myWsRole,
+  };
+  function handleOverviewAction(a: OverviewAction) {
+    if (a.kind === 'expiry') { openExpiryReview(a.status); return; }
+    if (a.kind === 'assign-dept') {
+      setSelectedDeptId('');
+      setAssignDeptError('');
+      const currentDeptId = workspace?.departmentId;
+      if (token)
+        apiGet<{ id: string; name: string; code: string }[]>('/departments', token)
+          .then((d) => setAvailableDepts(d.filter((x) => x.id !== currentDeptId)))
+          .catch(() => {});
+      setShowAssignDeptModal(true);
+      return;
+    }
+    if (a.kind === 'tab') {
+      if (a.tab === 'documents') setDocsStale(false);
+      if (a.tab === 'ncr') setNcrStale(false);
+      setActiveTab(a.tab);
+      return;
+    }
+    setExpiryFilter('all');
+    setExpiryListScope(null);
+    setShowExpiryBanner(false);
+    if (a.allLists) setSelectedListId(ALL_LISTS_ID);
+    setTaskFilter(a.filter);
+    setActiveTab('tasks');
   }
 
   // Same pattern as FileAttachmentSection.downloadAttachment — the download endpoint is
@@ -1224,6 +1234,42 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
 
   const selectedList = workspace?.taskLists.find((tl) => tl.id === selectedListId) ?? null;
   const otherLists   = workspace?.taskLists.filter((tl) => tl.id !== selectedListId) ?? [];
+
+  // Previous / next inside the collection the user is looking at — the filtered, sorted,
+  // list-scoped task rows, or (in expiry review) the file-granular rows, one per attachment.
+  const panelNavigation: TaskPanelNavigation | null = (() => {
+    if (!selectedTaskId) return null;
+    if (expiryFilter !== 'all') {
+      const idx = highlightedFileId ? filteredExpiryFiles.findIndex((f) => f.id === highlightedFileId) : -1;
+      if (idx < 0) return null;
+      const goTo = (i: number) => {
+        const f = filteredExpiryFiles[i];
+        if (!f?.task) return undefined;
+        return () => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); };
+      };
+      return { index: idx + 1, total: filteredExpiryFiles.length, noun: 'file', onPrev: idx > 0 ? goTo(idx - 1) : undefined, onNext: goTo(idx + 1) };
+    }
+    const idx = filteredTasks.findIndex((t) => t.id === selectedTaskId);
+    if (idx < 0) return null;
+    const goTo = (i: number) => {
+      const t = filteredTasks[i];
+      return t ? () => { setHighlightedFileId(null); setSelectedTaskId(t.id); } : undefined;
+    };
+    return { index: idx + 1, total: filteredTasks.length, noun: 'task', onPrev: idx > 0 ? goTo(idx - 1) : undefined, onNext: goTo(idx + 1) };
+  })();
+
+  // The panel's "…" menu reuses the row menu's existing actions and permission gates.
+  const selectedTaskRow = selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) ?? null : null;
+  const panelMenuActions: TaskPanelMenuAction[] = selectedTaskId ? [
+    { icon: ClipboardCopy, label: 'Copy link', onSelect: () => copyTaskLink(selectedTaskId) },
+    ...(canAddTask ? [{ icon: Copy, label: 'Duplicate', onSelect: () => void handleDuplicate(selectedTaskId) }] : []),
+    ...(canAddTask && selectedTaskRow?.fileExpiry ? [{ icon: Plus, label: 'Create renewal task', onSelect: () => {
+      setCreateTaskListId(selectedTaskRow.taskList.id);
+      setCreateTaskInitialTitle(`Renew: ${selectedTaskRow.fileExpiry?.fileName ?? selectedTaskRow.title}`);
+      setShowCreateTask(true);
+    } }] : []),
+    ...(canDeleteTask ? [{ icon: Trash2, label: 'Delete task', danger: true, onSelect: () => void handleDeleteTask(selectedTaskId) }] : []),
+  ] : [];
   const memberCount  = workspace?._count?.members ?? overview?.members ?? members.length;
 
   // ── Loading / not found ───────────────────────────────────────────────────────
@@ -1268,2167 +1314,908 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
   }
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="-mx-4 -mb-4 -mt-6 flex min-h-[calc(100vh-var(--app-header-h))] flex-col overflow-hidden sm:-mx-6 sm:-mb-6">
 
-      {/* ── Enhanced header ──────────────────────────────────────────────────── */}
-      <div className="border-b px-6 py-3" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-        <div className="flex items-center justify-between gap-4">
-          {/* Breadcrumb + workspace identity */}
-          <div className="flex flex-wrap items-center gap-2 min-w-0">
-            <Link href="/workspaces" className="flex items-center text-sm" style={{ color: 'var(--text-muted)' }}>
-              <ArrowLeft className="h-4 w-4" />
-            </Link>
-            <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>/</span>
-            <span className="truncate text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{workspace.name}</span>
-            <StatusBadge status={workspace.status} size="xs" />
-            {workspace.operationalStatus && (
-              <WorkspaceOpStatusBadge status={workspace.operationalStatus} size="xs" />
-            )}
-            <VisibilityBadge visibility={workspace.visibility} />
-            {/* Workspace access level badge */}
-            {isElevatedAccess ? (
-              <span
-                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold cursor-default"
-                style={{ backgroundColor: 'var(--accent-primary)', color: '#fff' }}
-                title="Your system role grants elevated access to all workspaces without requiring explicit membership. Actions you take are still audited.">
-                <TrendingUp className="h-2.5 w-2.5" />Elevated Access
-              </span>
-            ) : myWsRole ? (
-              <span className="inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-medium"
-                style={{ backgroundColor: 'var(--bg-muted)', color: 'var(--text-secondary)', border: '1px solid var(--border-subtle)' }}>
-                {myWsRole === 'MEMBER' ? 'Member · Can collaborate' : myWsRole === 'VIEWER' ? 'Viewer · Read-only' : myWsRole}
-              </span>
-            ) : null}
-            {/* Live realtime indicator */}
-            {reconnecting ? (
-              <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--state-warning)' }}>
-                <WifiOff className="h-3 w-3" />Reconnecting…
-              </span>
-            ) : connected ? (
-              <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--state-success)' }}>
-                <Wifi className="h-3 w-3" />Live
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                <WifiOff className="h-3 w-3" />Offline
-              </span>
-            )}
-            {/* Last updated */}
+      {/* ── Workspace identity + live status in the shared header (Unit 69) ── */}
+      <HeaderSlot side="title">
+        <WorkspaceHeaderIdentity workspace={workspace} token={token} isElevatedAccess={isElevatedAccess} myWsRole={myWsRole} />
+      </HeaderSlot>
+      <HeaderSlot side="right">
+        {connected && !reconnecting && (
+          <span className="mr-[6px] hidden items-center gap-[10px] whitespace-nowrap text-[15px] md:inline-flex">
+            <span className="inline-flex items-center gap-[8px] font-medium text-[var(--dash-green-text)]">
+              <span aria-hidden className="h-[8px] w-[8px] rounded-full bg-[var(--live-dot)]" />Live
+            </span>
             {lastOverviewRefresh && activeTab === 'overview' && (
-              <span className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
+              <span className="hidden text-[var(--dash-text-secondary)] 2xl:inline" title={formatKuwaitTooltip(lastOverviewRefresh.toISOString())}>
                 Updated {relativeTime(lastOverviewRefresh.toISOString())}
               </span>
             )}
-            {workspace.department && (
-              <span className="inline-flex items-center gap-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>
-                <Building2 className="h-3 w-3" />{workspace.department.name}
-              </span>
+          </span>
+        )}
+      </HeaderSlot>
+
+      {/* ── Workspace tabs + Quick add + settings (Unit 69) ──────────────────── */}
+      <div className="font-brand flex min-h-[68px] items-stretch gap-3 border-b border-[var(--header-border)] bg-white pl-1 pr-4 sm:pl-3 sm:pr-6 lg:pl-[26px] lg:pr-8">
+        <div role="tablist" aria-label="Workspace sections" className="flex min-w-0 flex-1 items-stretch gap-[4px] overflow-x-auto lg:gap-[6px] 2xl:gap-[22px]">
+          {([
+            { key: 'overview',  label: 'Overview',         Icon: LayoutGrid,      stale: overviewStale, onOpen: () => {},                  show: true },
+            { key: 'tasks',     label: 'Tasks',            Icon: ListChecks,      stale: false,         onOpen: () => {},                  show: true },
+            { key: 'documents', label: 'Documents',        Icon: FileText,        stale: docsStale,     onOpen: () => setDocsStale(false), show: true },
+            { key: 'ncr',       label: 'Issues & Actions', Icon: AlertTriangle,   stale: ncrStale,      onOpen: () => setNcrStale(false),  show: true },
+            { key: 'members',   label: 'Members',          Icon: Users,           stale: false,         onOpen: () => {},                  show: isElevatedAccess || !!myWsRole },
+            { key: 'activity',  label: 'Activity',         Icon: History,         stale: false,         onOpen: () => {},                  show: true },
+          ] as Array<{ key: WorkspaceTab; label: string; Icon: React.ElementType; stale: boolean; onOpen: () => void; show: boolean }>)
+          .filter((t) => t.show)
+          .map(({ key, label, Icon, stale, onOpen }) => {
+            const active = activeTab === key;
+            return (
+              <button key={key} type="button" role="tab" aria-selected={active}
+                onClick={() => { setActiveTab(key); onOpen(); }}
+                className={`relative flex shrink-0 items-center gap-[10px] px-[6px] text-[15.5px] 2xl:px-[8px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--dash-accent)] ${
+                  active ? 'font-semibold text-[var(--dash-accent)]' : 'font-medium text-[var(--dash-text-label)] hover:text-[var(--dash-text)]'}`}>
+                <Icon aria-hidden className="h-[19px] w-[19px]" strokeWidth={1.75} />{label}
+                {stale && !active && (
+                  <span aria-label="Updated" className="h-[7px] w-[7px] rounded-full bg-[var(--dash-accent)]" />
+                )}
+                {active && <span aria-hidden className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-[2px] bg-[var(--dash-accent)]" />}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-[12px]">
+          {/* Quick add — same actions and permission gates as before; hidden when the user has none */}
+          {activeTab !== 'tasks' && (canAddTask || canCreateTask || canCreateTaskList || canUploadDocument || canCreateIssue || canManageMembers) && (
+          <div className="relative" ref={quickAddRef}>
+            <button type="button" onClick={() => setShowQuickAdd((v) => !v)} aria-haspopup="menu" aria-expanded={showQuickAdd}
+              aria-label="Quick add"
+              className={`inline-flex h-[40px] items-center gap-[10px] rounded-[9px] px-[12px] text-[15.5px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)] focus-visible:ring-offset-2 sm:px-[16px] ${activeTab === 'documents' || activeTab === 'ncr' || activeTab === 'members' || activeTab === 'activity'
+                ? 'border border-[var(--dash-border)] bg-white text-[var(--dash-text)] hover:border-[var(--border-strong)]' // secondary here: Upload document is the primary action
+                : 'bg-[var(--dash-accent)] text-white hover:bg-[var(--nav-active-hover)]'}`}>
+              <Plus aria-hidden className="h-[18px] w-[18px]" strokeWidth={2} />
+              <span className="hidden sm:inline">Quick add</span>
+              <ChevronDown aria-hidden className="h-[16px] w-[16px]" strokeWidth={2} />
+            </button>
+            {showQuickAdd && (
+              <div role="menu" className="absolute right-0 top-full z-30 mt-[6px] min-w-[210px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] shadow-[0_8px_24px_rgba(16,24,40,0.12)]">
+                {([
+                  // Add Task needs a real list: hidden while "All Lists" is selected.
+                  ...(canAddTask && selectedListId && selectedListId !== ALL_LISTS_ID ? [{ label: 'Add Task', Icon: CheckSquare, act: () => { setActiveTab('tasks'); setShowCreateTask(true); setShowQuickAdd(false); } }] : []),
+                  ...(canCreateTask && selectedListId && selectedListId !== ALL_LISTS_ID ? [{ label: 'Add Reference Item', Icon: FileText, act: () => { setActiveTab('tasks'); setShowCreateTask(true); setShowQuickAdd(false); } }] : []),
+                  ...(canCreateTaskList ? [{ label: 'Add Task List', Icon: ListTodo, act: () => { setActiveTab('tasks'); setShowCreateList(true); setShowQuickAdd(false); } }] : []),
+                  ...(canUploadDocument ? [{ label: 'Upload Document', Icon: FileCheck, act: () => { setActiveTab('documents'); setShowQuickAdd(false); } }] : []),
+                  ...(canCreateIssue ? [{ label: 'Raise Issue', Icon: AlertTriangle, act: () => { setActiveTab('ncr'); setRaiseIssueKey((k) => k + 1); setShowQuickAdd(false); } }] : []),
+                  ...(canManageMembers ? [{ label: 'Add Member', Icon: Users, act: () => { setActiveTab('members'); setShowAddMember(true); setShowQuickAdd(false); } }] : []),
+                ] as Array<{ label: string; Icon: React.ElementType; act: () => void }>).map(({ label, Icon, act }) => (
+                  <button key={label} type="button" role="menuitem" onClick={act}
+                    className="flex h-[38px] w-full items-center gap-[10px] px-[14px] text-left text-[14.5px] text-[var(--dash-text)] transition-colors hover:bg-[var(--dash-table-head)] focus-visible:bg-[var(--dash-table-head)] focus-visible:outline-none">
+                    <Icon aria-hidden className="h-[16px] w-[16px] shrink-0 text-[var(--dash-icon)]" />
+                    {label}
+                  </button>
+                ))}
+              </div>
             )}
           </div>
+          )}
 
-          {/* Stats + Quick Add (spec Part 9 — no duplicate setup chips) */}
-          <div className="flex shrink-0 items-center gap-4">
-            <div className="hidden items-center gap-1.5 md:flex">
-              {/* Open tasks */}
-              <button type="button"
-                onClick={() => { setActiveTab('tasks'); setTaskFilter('all'); }}
-                className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
-                <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {workspace.metrics?.openTasks ?? workspace.summary.tasks.open}
-                </span>
-                {' '}Open Tasks
-              </button>
-              {/* Unassigned — amber, shown only to managers/elevated who can act on it */}
-              {canManageWs && (workspace.metrics?.unassignedTasks ?? 0) > 0 && (
-                <button type="button"
-                  onClick={() => { setActiveTab('tasks'); setTaskFilter('unassigned'); }}
-                  className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                  style={{ backgroundColor: 'var(--state-warning-soft)', color: 'var(--state-warning)', border: '1px solid var(--state-warning)30' }}>
-                  <span className="font-semibold">{workspace.metrics!.unassignedTasks}</span>
-                  {' '}Unassigned
-                </button>
-              )}
-              {/* Overdue — red, shown when > 0 */}
-              {(workspace.metrics?.overdueTasks ?? workspace.summary.tasks.overdue) > 0 && (
-                <button type="button"
-                  onClick={() => { setActiveTab('tasks'); setTaskFilter('overdue'); }}
-                  className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                  style={{ backgroundColor: 'var(--state-error-soft)', color: 'var(--state-error)', border: '1px solid var(--state-error)30' }}>
-                  <span className="font-semibold">
-                    {workspace.metrics?.overdueTasks ?? workspace.summary.tasks.overdue}
-                  </span>
-                  {' '}Overdue
-                </button>
-              )}
-              {/* Files requiring attention — shown when > 0 */}
-              {((workspace.metrics?.expiredFiles ?? 0) + (workspace.metrics?.expiringFiles ?? 0)) > 0 && (
-                <button type="button"
-                  onClick={() => openExpiryReview((workspace.metrics?.expiredFiles ?? 0) > 0 ? 'expired' : 'expiring_soon')}
-                  className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                  style={{ backgroundColor: 'var(--state-error-soft)', color: 'var(--state-error)', border: '1px solid var(--state-error)30' }}>
-                  <span className="font-semibold">
-                    {(workspace.metrics?.expiredFiles ?? 0) + (workspace.metrics?.expiringFiles ?? 0)}
-                  </span>
-                  {' '}Files
-                </button>
-              )}
-              {/* Open issues — shown when > 0 */}
-              {workspace.summary.ncrCapa.open > 0 && (
-                <button type="button"
-                  onClick={() => setActiveTab('ncr')}
-                  className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                  style={{ backgroundColor: 'var(--state-warning-soft)', color: 'var(--state-warning)', border: '1px solid var(--state-warning)30' }}>
-                  <span className="font-semibold">{workspace.summary.ncrCapa.open}</span>
-                  {' '}Open Issue{workspace.summary.ncrCapa.open !== 1 ? 's' : ''}
-                </button>
-              )}
-              {/* Operational members — for managers only */}
-              {canManageWs && (
-                <button type="button"
-                  onClick={() => setActiveTab('members')}
-                  className="rounded-full px-2.5 py-1 text-xs font-medium transition-opacity hover:opacity-75"
-                  style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)', border: '1px solid var(--border-default)' }}>
-                  <Users className="inline h-3 w-3 mr-1" />
-                  <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {workspace.metrics?.operationalMembers ?? memberCount}
-                  </span>
-                  {' '}Member{(workspace.metrics?.operationalMembers ?? memberCount) !== 1 ? 's' : ''}
-                </button>
-              )}
-            </div>
-
-            {/* Quick Add */}
-            <div className="relative" ref={quickAddRef}>
-              <button type="button" onClick={() => setShowQuickAdd((v) => !v)}
-                className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                style={{ backgroundColor: 'var(--accent-primary)' }}>
-                <Plus className="h-4 w-4" />Quick Add<ChevronDown className="h-3.5 w-3.5 opacity-70" />
-              </button>
-              {showQuickAdd && (
-                <div className="absolute right-0 top-full z-30 mt-1 overflow-hidden rounded-xl shadow-lg"
-                  style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)', minWidth: '205px' }}>
-                  {([
-                    ...(canAddTask && selectedListId ? [{ label: 'Add Task', Icon: CheckSquare, act: () => { setActiveTab('tasks'); setShowCreateTask(true); setShowQuickAdd(false); } }] : []),
-                    ...(canCreateTask && selectedListId ? [{ label: 'Add Reference Item', Icon: FileText, act: () => { setActiveTab('tasks'); setShowCreateTask(true); setShowQuickAdd(false); } }] : []),
-                    ...(canCreateTaskList ? [{ label: 'Add Task List', Icon: ListTodo, act: () => { setActiveTab('tasks'); setShowCreateList(true); setShowQuickAdd(false); } }] : []),
-                    ...(canUploadDocument ? [{ label: 'Upload Document', Icon: FileCheck, act: () => { setActiveTab('documents'); setShowQuickAdd(false); } }] : []),
-                    ...(canCreateIssue ? [{ label: 'Raise Issue', Icon: AlertTriangle, act: () => { setActiveTab('ncr'); setShowQuickAdd(false); } }] : []),
-                    ...(canManageMembers ? [{ label: 'Add Member', Icon: Users, act: () => { setActiveTab('members'); setShowAddMember(true); setShowQuickAdd(false); } }] : []),
-                  ] as Array<{ label: string; Icon: React.ElementType; act: () => void }>).map(({ label, Icon, act }) => (
-                    <button key={label} type="button" onClick={act}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-left"
-                      style={{ color: 'var(--text-primary)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                      <Icon className="h-4 w-4 flex-shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Workspace settings three-dot */}
-            <div className="relative" ref={wsSettingsRef}>
-              <button type="button" onClick={() => setShowWsSettings((v) => !v)}
-                className="flex items-center justify-center rounded-lg border p-1.5 transition-colors"
-                style={{ borderColor: 'var(--border-default)', color: 'var(--text-muted)', backgroundColor: 'var(--bg-surface)' }}
-                title="Workspace settings"
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-surface)')}>
-                <Settings className="h-4 w-4" />
-              </button>
-              {showWsSettings && (
-                <div className="absolute right-0 top-full z-30 mt-1 overflow-hidden rounded-xl shadow-lg"
-                  style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)', minWidth: '190px' }}>
-                  {([
-                    { label: 'Copy Workspace Link', Icon: Copy, act: () => { void navigator.clipboard.writeText(window.location.href); showToast('Link copied'); setShowWsSettings(false); } },
-                    ...(canManageWs ? [{ label: 'Manage Members', Icon: Users, act: () => { setActiveTab('members'); setShowWsSettings(false); } }] : []),
-                    ...(canManageWs && memberCount === 0 ? [{ label: 'Add First Member', Icon: Users, act: () => { setActiveTab('members'); setShowAddMember(true); setShowWsSettings(false); } }] : []),
-                  ] as Array<{ label: string; Icon: React.ElementType; act: () => void }>).map(({ label, Icon, act }) => (
-                    <button key={label} type="button" onClick={act}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-sm text-left"
-                      style={{ color: 'var(--text-primary)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                      <Icon className="h-4 w-4 flex-shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
+          {/* Workspace settings — same items as before */}
+          <div className="relative" ref={wsSettingsRef}>
+            <button type="button" onClick={() => setShowWsSettings((v) => !v)} aria-haspopup="menu" aria-expanded={showWsSettings}
+              aria-label="Workspace settings" title="Workspace settings"
+              className="flex h-[40px] w-[40px] items-center justify-center rounded-[9px] border border-[var(--dash-border)] bg-white text-[var(--dash-icon)] transition-colors hover:bg-[var(--dash-table-head)] hover:text-[var(--dash-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)]">
+              <Settings aria-hidden className="h-[19px] w-[19px]" strokeWidth={1.75} />
+            </button>
+            {showWsSettings && (
+              <div role="menu" className="absolute right-0 top-full z-30 mt-[6px] min-w-[200px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] shadow-[0_8px_24px_rgba(16,24,40,0.12)]">
+                {([
+                  { label: 'Copy Workspace Link', Icon: Copy, act: () => { void navigator.clipboard.writeText(window.location.href); showToast('Link copied'); setShowWsSettings(false); } },
+                  ...(canManageWs ? [{ label: 'Manage Members', Icon: Users, act: () => { setActiveTab('members'); setShowWsSettings(false); } }] : []),
+                  ...(canManageWs && memberCount === 0 ? [{ label: 'Add First Member', Icon: Users, act: () => { setActiveTab('members'); setShowAddMember(true); setShowWsSettings(false); } }] : []),
+                ] as Array<{ label: string; Icon: React.ElementType; act: () => void }>).map(({ label, Icon, act }) => (
+                  <button key={label} type="button" role="menuitem" onClick={act}
+                    className="flex h-[38px] w-full items-center gap-[10px] px-[14px] text-left text-[14.5px] text-[var(--dash-text)] transition-colors hover:bg-[var(--dash-table-head)] focus-visible:bg-[var(--dash-table-head)] focus-visible:outline-none">
+                    <Icon aria-hidden className="h-[16px] w-[16px] shrink-0 text-[var(--dash-icon)]" />
+                    {label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
 
-      {/* ── Tab bar ──────────────────────────────────────────────────────────── */}
-      <div className="flex items-center gap-0 px-6"
-        style={{ borderBottom: '1px solid var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-        {([
-          { key: 'overview',  label: 'Overview',  Icon: LayoutDashboard, stale: overviewStale, onOpen: () => {},                    show: true },
-          { key: 'tasks',     label: 'Tasks',     Icon: ListTodo,        stale: false,         onOpen: () => {},                    show: true },
-          { key: 'documents', label: 'Documents', Icon: FileCheck,       stale: docsStale,     onOpen: () => setDocsStale(false),   show: true },
-          { key: 'ncr',       label: 'Issues & Actions', Icon: AlertTriangle, stale: ncrStale, onOpen: () => setNcrStale(false), show: true },
-          { key: 'members',   label: 'Members',   Icon: Users,           stale: false,         onOpen: () => {},                    show: isElevatedAccess || !!myWsRole },
-          { key: 'activity',  label: 'Activity',  Icon: Activity,        stale: false,         onOpen: () => {},                    show: true },
-        ] as Array<{ key: WorkspaceTab; label: string; Icon: React.ElementType; stale: boolean; onOpen: () => void; show: boolean }>)
-        .filter((t) => t.show)
-        .map(({ key, label, Icon, stale, onOpen }) => (
-          <button key={key} type="button" onClick={() => { setActiveTab(key); onOpen(); }}
-            className="flex items-center gap-1.5 border-b-2 px-4 py-2.5 text-sm -mb-px transition-colors"
-            style={{
-              borderColor: activeTab === key ? 'var(--accent-primary)' : 'transparent',
-              color:       activeTab === key ? 'var(--accent-primary)' : 'var(--text-muted)',
-              fontWeight:  activeTab === key ? 600 : 400,
-            }}>
-            <Icon className="h-4 w-4" />{label}
-            {stale && activeTab !== key && (
-              <span className="ml-0.5 h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'var(--accent-primary)' }} />
-            )}
-          </button>
-        ))}
-      </div>
-
-      {/* ── OVERVIEW TAB ─────────────────────────────────────────────────────── */}
+      {/* ── OVERVIEW TAB (Unit 69: two-column, four-panel layout) ────────────── */}
       {activeTab === 'overview' && (
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="mx-auto max-w-6xl space-y-4">
-
-            {/* Stale banner */}
-            {overviewStale && !overviewLoading && (
-              <div className="flex items-center justify-between rounded-lg border px-4 py-2.5"
-                style={{ borderColor: 'var(--accent-primary)', backgroundColor: 'var(--accent-soft)' }}>
-                <span className="text-sm" style={{ color: 'var(--accent-primary)' }}>
-                  Workspace data has changed since last load.
-                </span>
-                <button type="button" onClick={() => void loadOverview()}
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-white"
-                  style={{ backgroundColor: 'var(--accent-primary)' }}>
-                  <RefreshCw className="h-3.5 w-3.5" />Refresh
-                </button>
-              </div>
-            )}
-
+        <div className="font-brand @container flex-1 bg-[var(--dash-bg)] px-4 py-5 text-[var(--dash-text)] sm:px-6 lg:px-8 lg:py-6">
+          {overviewStale && !overviewLoading && (
+            <div className="mb-[16px] flex items-center justify-between gap-3 rounded-[12px] border border-[var(--dash-border)] bg-white px-[16px] py-[10px]">
+              <span className="text-[14.5px] text-[var(--dash-text)]">Workspace data has changed since the last load.</span>
+              <button type="button" onClick={() => void loadOverview()}
+                className="inline-flex h-[34px] items-center gap-[8px] rounded-[8px] bg-[var(--dash-accent)] px-[12px] text-[14px] font-medium text-white hover:bg-[var(--nav-active-hover)]">
+                <RefreshCw className="h-[15px] w-[15px]" />Refresh
+              </button>
+            </div>
+          )}
+          <div className="grid grid-cols-1 gap-[20px] @min-[900px]:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)] @min-[1000px]:grid-cols-[minmax(0,1.52fr)_minmax(0,1fr)]">
             {overviewLoading && !overview ? (
-              <div className="flex justify-center py-16">
-                <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-              </div>
-            ) : overview ? (
+              <OverviewSkeleton />
+            ) : !overview ? (
+              overviewError ? <OverviewError onRetry={() => void loadOverview()} /> : <OverviewSkeleton />
+            ) : (
               <>
-                {/* ── Personal My Work summary for Members (Part 13) ── */}
-                {!canManageWs && (
-                  <div className="rounded-xl border p-4" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-                    <div className="mb-3 flex items-center justify-between">
-                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>My Work in This Workspace</p>
-                      <button type="button" onClick={() => { setActiveTab('tasks'); setTaskFilter('mine'); }}
-                        className="text-xs font-medium" style={{ color: 'var(--accent-primary)' }}>
-                        View My Tasks →
-                      </button>
-                    </div>
-                    {overview.myWork.openTasks === 0 && overview.myWork.overdueTasks === 0 ? (
-                      <div className="flex items-center gap-2">
-                        <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--state-success)' }} />
-                        <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                          No open tasks assigned to you in this workspace.
-                        </span>
-                      </div>
-                    ) : (
-                      <div className="flex flex-wrap gap-4 text-sm">
-                        <div>
-                          <span className="text-xl font-semibold" style={{ color: 'var(--accent-primary)' }}>{overview.myWork.openTasks}</span>
-                          <span className="ml-1 text-xs" style={{ color: 'var(--text-muted)' }}>Open Task{overview.myWork.openTasks !== 1 ? 's' : ''}</span>
-                        </div>
-                        {overview.myWork.overdueTasks > 0 && (
-                          <div>
-                            <span className="text-xl font-semibold" style={{ color: 'var(--state-error)' }}>{overview.myWork.overdueTasks}</span>
-                            <span className="ml-1 text-xs" style={{ color: 'var(--text-muted)' }}>Overdue</span>
-                          </div>
-                        )}
-                      </div>
-                    )}
-                    {overview.myWork.openTasks > 0 && (
-                      <button type="button" onClick={() => { setActiveTab('tasks'); setTaskFilter('mine'); }}
-                        className="mt-3 w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                        style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-primary)' }}>
-                        Open My Tasks
-                      </button>
-                    )}
-                  </div>
-                )}
-
-                {/* ── Workspace Status (consolidated panel, spec Part 4-5) — managers/elevated only ─── */}
-                {canManageWs && (() => {
-                  const opStatus  = workspace.operationalStatus;
-                  const opReasons = workspace.operationalReasons ?? [];
-
-                  const SETUP_CODES = new Set([
-                    'DEPARTMENT_NOT_ASSIGNED', 'DEPARTMENT_INACTIVE', 'NO_OPERATIONAL_MEMBERS',
-                  ]);
-                  type ReasonAction = { label: string; tab?: WorkspaceTab; modal?: 'assign-dept'; expiry?: 'expired' | 'expiring_soon' };
-                  const ACTION_FOR_CODE: Record<string, ReasonAction> = {
-                    DEPARTMENT_NOT_ASSIGNED:     { label: 'Assign Department', modal: 'assign-dept' },
-                    DEPARTMENT_INACTIVE:         { label: 'Manage Dept',       tab: 'members' },
-                    NO_OPERATIONAL_MEMBERS:      { label: 'Add Members',       tab: 'members' },
-                    OVERDUE_HIGH_TASKS:          { label: 'Review',            tab: 'tasks' },
-                    OVERDUE_TASKS:               { label: 'Review',            tab: 'tasks' },
-                    UNASSIGNED_TASKS:            { label: 'Review',            tab: 'tasks' },
-                    WAITING_REVIEW:              { label: 'Review',            tab: 'tasks' },
-                    RETURNED_TASKS:              { label: 'Review',            tab: 'tasks' },
-                    DOCS_UNDER_REVIEW:           { label: 'Review',            tab: 'documents' },
-                    EXPIRED_FILES:               { label: 'Review',            tab: 'tasks', expiry: 'expired' },
-                    EXPIRING_FILES:              { label: 'Review',            tab: 'tasks', expiry: 'expiring_soon' },
-                    OVERDUE_ISSUES:              { label: 'Review',            tab: 'ncr' },
-                    OPEN_ISSUES:                 { label: 'Review',            tab: 'ncr' },
-                    ISSUES_WAITING_VERIFICATION: { label: 'Review',            tab: 'ncr' },
-                    TASKS_IN_PROGRESS:           { label: 'View',              tab: 'tasks' },
-                  };
-
-                  function handleReasonAction(act: ReasonAction) {
-                    if (act.modal === 'assign-dept') {
-                      setSelectedDeptId('');
-                      setAssignDeptError('');
-                      const currentDeptId = workspace?.departmentId;
-                      if (token)
-                        apiGet<{id:string;name:string;code:string}[]>('/departments', token)
-                          .then((d) => setAvailableDepts(d.filter((x) => x.id !== currentDeptId)))
-                          .catch(() => {});
-                      setShowAssignDeptModal(true);
-                    } else if (act.expiry) {
-                      openExpiryReview(act.expiry);
-                    } else if (act.tab) {
-                      setActiveTab(act.tab);
-                    }
-                  }
-
-                  const setupReasons    = opReasons.filter((r) => SETUP_CODES.has(r.code));
-                  const businessReasons = opReasons.filter((r) => !SETUP_CODES.has(r.code));
-
-                  const borderColor =
-                    opStatus === 'CRITICAL'                                          ? 'var(--state-error)'   :
-                    opStatus === 'NEEDS_ATTENTION' || opStatus === 'SETUP_REQUIRED'  ? 'var(--state-warning)' :
-                    opStatus === 'IN_PROGRESS'                                       ? 'var(--accent-primary)':
-                    opStatus === 'HEALTHY'                                           ? 'var(--state-success)' :
-                    'var(--border-default)';
-
-                  return (
-                    <div className="rounded-xl border p-4"
-                      style={{ borderColor, backgroundColor: 'var(--bg-surface)' }}>
-                      {/* Panel header */}
-                      <div className="mb-3 flex items-center justify-between gap-2">
-                        <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                          Workspace Status
-                        </p>
-                        {opStatus && <WorkspaceOpStatusBadge status={opStatus} size="xs" />}
-                      </div>
-
-                      {/* INACTIVE */}
-                      {opStatus === 'INACTIVE' && (
-                        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                          This workspace is archived. Reactivate it to resume work.
-                        </p>
-                      )}
-
-                      {/* HEALTHY */}
-                      {opStatus === 'HEALTHY' && (
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--state-success)' }} />
-                          <span className="text-sm" style={{ color: 'var(--state-success)' }}>
-                            No operational issues. Workspace is healthy.
-                          </span>
-                        </div>
-                      )}
-
-                      {/* IN_PROGRESS */}
-                      {opStatus === 'IN_PROGRESS' && (
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="h-4 w-4 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                          <span className="text-sm" style={{ color: 'var(--accent-primary)' }}>
-                            Tasks are actively in progress. No blocking issues.
-                          </span>
-                        </div>
-                      )}
-
-                      {/* SETUP_REQUIRED / CRITICAL / NEEDS_ATTENTION — show reasons */}
-                      {opStatus !== 'INACTIVE' && opStatus !== 'HEALTHY' && opStatus !== 'IN_PROGRESS' && (
-                        <>
-                          {/* Section A: Setup reasons */}
-                          {setupReasons.length > 0 && (
-                            <div className={businessReasons.length > 0 ? 'mb-3' : ''}>
-                              <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide"
-                                style={{ color: 'var(--state-warning)' }}>Setup</p>
-                              <div className="divide-y" style={{ borderColor: 'rgba(0,0,0,0.06)' }}>
-                                {setupReasons.map((r) => {
-                                  const act = ACTION_FOR_CODE[r.code];
-                                  return (
-                                    <div key={r.code} className="flex items-center justify-between py-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="h-1.5 w-1.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: 'var(--state-warning)' }} />
-                                        <span className="text-sm" style={{ color: 'var(--text-primary)' }}>{r.label}</span>
-                                      </div>
-                                      {act && canManageWs && (
-                                        <button type="button" onClick={() => handleReasonAction(act)}
-                                          className="shrink-0 text-xs font-medium"
-                                          style={{ color: 'var(--accent-primary)' }}>
-                                          {act.label} →
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* Section B: Business reasons */}
-                          {businessReasons.length > 0 && (
-                            <div>
-                              {setupReasons.length > 0 && (
-                                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wide"
-                                  style={{ color: 'var(--state-error)' }}>Business Attention</p>
-                              )}
-                              <div className="divide-y" style={{ borderColor: 'rgba(0,0,0,0.06)' }}>
-                                {businessReasons.map((r) => {
-                                  const act = ACTION_FOR_CODE[r.code];
-                                  const dotColor = r.severity === 'ERROR' ? 'var(--state-error)' : 'var(--state-warning)';
-                                  return (
-                                    <div key={r.code} className="flex items-center justify-between py-1">
-                                      <div className="flex items-center gap-2">
-                                        <span className="h-1.5 w-1.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: dotColor }} />
-                                        <span className="text-sm" style={{ color: 'var(--text-primary)' }}>{r.label}</span>
-                                      </div>
-                                      {act?.tab && (
-                                        <button type="button" onClick={() => handleReasonAction(act)}
-                                          className="shrink-0 text-xs font-medium"
-                                          style={{ color: 'var(--accent-primary)' }}>
-                                          {act.label} →
-                                        </button>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-
-                          {/* No business items note (only when setup reasons present and business empty) */}
-                          {setupReasons.length > 0 && businessReasons.length === 0 && (
-                            <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                              No urgent business items.
-                            </p>
-                          )}
-
-                          {/* Fallback: neither setup nor business (shouldn't happen for these statuses) */}
-                          {setupReasons.length === 0 && businessReasons.length === 0 && (
-                            <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                              No details available.
-                            </p>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* ── My Work (for managers/elevated — Members see their panel at top) ─── */}
-                {canManageWs && overview.myWork && (overview.myWork.openTasks > 0 || overview.myWork.overdueTasks > 0) && (
-                  <div className="rounded-xl border p-4" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-                    <div className="mb-3 flex items-center gap-2">
-                      <UserCircle className="h-4 w-4" style={{ color: 'var(--accent-primary)' }} />
-                      <p className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>My Work in This Workspace</p>
-                    </div>
-                    <div className="flex flex-wrap gap-4">
-                      {overview.myWork.openTasks > 0 && (
-                        <button type="button" onClick={() => { setActiveTab('tasks'); setTaskFilter('mine'); }}
-                          className="flex items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors"
-                          style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}
-                          onMouseEnter={(e) => (e.currentTarget.style.borderColor = 'var(--accent-primary)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.borderColor = 'var(--border-default)')}>
-                          <CheckSquare className="h-4 w-4 flex-shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                          <div>
-                            <span className="block text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>{overview.myWork.openTasks}</span>
-                            <span className="block text-xs" style={{ color: 'var(--text-muted)' }}>open task{overview.myWork.openTasks > 1 ? 's' : ''}</span>
-                          </div>
-                        </button>
-                      )}
-                      {overview.myWork.overdueTasks > 0 && (
-                        <button type="button" onClick={() => { setActiveTab('tasks'); setTaskFilter('overdue'); }}
-                          className="flex items-center gap-2 rounded-lg border px-3 py-2 text-left transition-colors"
-                          style={{ borderColor: 'var(--state-error)', backgroundColor: 'var(--state-error-soft)' }}>
-                          <Clock className="h-4 w-4 flex-shrink-0" style={{ color: 'var(--state-error)' }} />
-                          <div>
-                            <span className="block text-sm font-semibold" style={{ color: 'var(--state-error)' }}>{overview.myWork.overdueTasks}</span>
-                            <span className="block text-xs" style={{ color: 'var(--state-error)' }}>overdue</span>
-                          </div>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                {/* ── KPI grid — masonry-like: 3 independent column stacks so short cards
-                     (Documents/Team) never inherit a tall card's (Task Summary) row height ── */}
-                <div className="grid grid-cols-1 items-start gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                  {/* Column 1: Task Summary + Issues & Actions */}
-                  <div className="flex flex-col gap-4">
-                  {/* Tasks — upgraded (spec Parts 6-7) */}
-                  <SummaryCard title="Task Summary" accent="var(--accent-primary)">
-                    {overview.work.open === 0 && overview.work.completed === 0 ? (
-                      <div className="py-2 text-xs" style={{ color: 'var(--text-muted)' }}>No tasks yet. Create tasks to track work.</div>
-                    ) : (
-                      <>
-                        <KpiRow label="Open"
-                          value={workspace.metrics?.openTasks ?? overview.work.open} />
-                        <KpiRow label="In Progress"
-                          value={workspace.metrics?.inProgressTasks ?? 0}
-                          color={(workspace.metrics?.inProgressTasks ?? 0) > 0 ? 'var(--accent-primary)' : undefined} />
-                        <KpiRow label="Unassigned"
-                          value={workspace.metrics?.unassignedTasks ?? 0}
-                          color={(workspace.metrics?.unassignedTasks ?? 0) > 0 ? 'var(--state-warning)' : undefined} />
-                        <KpiRow label="Overdue"
-                          value={workspace.metrics?.overdueTasks ?? overview.work.overdue}
-                          color={(workspace.metrics?.overdueTasks ?? overview.work.overdue) > 0 ? 'var(--state-error)' : undefined} />
-                        {(workspace.metrics?.waitingReviewTasks ?? 0) > 0 && (
-                          <KpiRow label="Waiting Review"
-                            value={workspace.metrics!.waitingReviewTasks}
-                            color="var(--state-warning)" />
-                        )}
-                        {(workspace.metrics?.returnedTasks ?? 0) > 0 && (
-                          <KpiRow label="Returned"
-                            value={workspace.metrics!.returnedTasks}
-                            color="var(--state-error)" />
-                        )}
-                        <KpiRow label="Completed"
-                          value={overview.work.completed}
-                          color="var(--state-success)" />
-                      </>
-                    )}
-                    {/* Dynamic button — personal context for Members, workspace control for Managers */}
-                    {(() => {
-                      const m = workspace.metrics;
-                      let label = canManageWs ? 'View Tasks' : 'View My Tasks';
-                      let onClickFn: () => void = () => { setActiveTab('tasks'); if (!canManageWs) setTaskFilter('mine'); };
-                      if (canManageWs && m) {
-                        // Managers see workspace-wide priority action
-                        if (m.overdueTasks > 0)            { label = 'Review Overdue Tasks';    onClickFn = () => { setActiveTab('tasks'); setTaskFilter('overdue'); }; }
-                        else if (m.returnedTasks > 0)      { label = 'Review Returned Tasks';   onClickFn = () => { setActiveTab('tasks'); setTaskFilter('returned'); }; }
-                        else if (m.waitingReviewTasks > 0) { label = 'Review Waiting Review';   onClickFn = () => { setActiveTab('tasks'); setTaskFilter('waiting_review'); }; }
-                        else if (m.unassignedTasks > 0)    { label = 'Review Unassigned';       onClickFn = () => { setActiveTab('tasks'); setTaskFilter('unassigned'); }; }
-                        else if (m.inProgressTasks > 0)    { label = 'View In-Progress Tasks';  onClickFn = () => setActiveTab('tasks'); }
-                        else if (m.openTasks > 0)          { label = 'View Tasks';              onClickFn = () => setActiveTab('tasks'); }
-                      }
-                      return (
-                        <button type="button" onClick={onClickFn}
-                          className="mt-3 w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                          style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                          onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--accent-soft)')}
-                          onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                          {label} →
-                        </button>
-                      );
-                    })()}
-                  </SummaryCard>
-
-                  {/* Issues & Actions (spec Part 8 — added Waiting Verification) */}
-                  <SummaryCard title="Issues & Actions" accent="var(--state-error)">
-                    {overview.ncrCapa.open === 0 && overview.ncrCapa.closed === 0 ? (
-                      <div className="py-2 text-xs" style={{ color: 'var(--text-muted)' }}>No issues raised yet.</div>
-                    ) : (
-                      <>
-                        <KpiRow label="Open"    value={overview.ncrCapa.open}    color={overview.ncrCapa.open > 0 ? 'var(--state-error)' : undefined} />
-                        <KpiRow label="Overdue" value={overview.ncrCapa.overdue} color={overview.ncrCapa.overdue > 0 ? 'var(--state-error)' : undefined} />
-                        {(workspace.metrics?.issuesWaitingVerification ?? 0) > 0 && (
-                          <KpiRow label="⟳ Waiting Verification"
-                            value={workspace.metrics!.issuesWaitingVerification}
-                            color="var(--state-warning)" />
-                        )}
-                        <KpiRow label="✓ Closed" value={overview.ncrCapa.closed} color="var(--state-success)" />
-                      </>
-                    )}
-                    <button type="button" onClick={() => setActiveTab('ncr')}
-                      className="mt-3 w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                      style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--accent-soft)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                      View Issues →
-                    </button>
-                  </SummaryCard>
-                  </div>
-
-                  {/* Column 2: Documents + Team */}
-                  <div className="flex flex-col gap-4">
-                  {/* Documents (spec Part 8) */}
-                  <SummaryCard title="Documents" accent="var(--accent-primary)">
-                    {overview.documents.total === 0 ? (
-                      <div className="py-2 text-xs" style={{ color: 'var(--text-muted)' }}>No documents uploaded yet. Upload controlled documents to track status.</div>
-                    ) : (
-                      <>
-                        <KpiRow label="Total"          value={overview.documents.total} />
-                        <KpiRow label="✓ Approved"     value={overview.documents.approved}   color="var(--state-success)" />
-                        <KpiRow label="⟳ Under Review" value={overview.documents.underReview} color={overview.documents.underReview > 0 ? 'var(--state-warning)' : undefined} />
-                        {overview.documents.rejected > 0 && (
-                          <KpiRow label="✗ Requiring Attention" value={overview.documents.rejected} color="var(--state-error)" />
-                        )}
-                      </>
-                    )}
-                    <button type="button" onClick={() => setActiveTab('documents')}
-                      className="mt-3 w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                      style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                      onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--accent-soft)')}
-                      onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                      View Documents →
-                    </button>
-                  </SummaryCard>
-
-                  {/* Team (spec Part 8 — shows Operational Members) */}
-                  <SummaryCard title="Team" accent="var(--text-muted)">
-                    <div className="mb-2 flex items-end gap-2">
-                      <span className="text-3xl font-bold" style={{ color: overview.members === 0 ? 'var(--state-warning)' : 'var(--text-primary)' }}>{overview.members}</span>
-                      <span className="pb-1 text-xs" style={{ color: 'var(--text-muted)' }}>members</span>
-                    </div>
-                    {/* Operational members breakdown */}
-                    {(workspace.metrics?.operationalMembers ?? 0) < overview.members && (
-                      <div className="mb-2">
-                        <KpiRow label="Operational"
-                          value={workspace.metrics?.operationalMembers ?? 0}
-                          color={(workspace.metrics?.operationalMembers ?? 0) > 0 ? 'var(--state-success)' : 'var(--state-warning)'} />
-                        <KpiRow label="View-only" value={overview.members - (workspace.metrics?.operationalMembers ?? 0)} />
-                      </div>
-                    )}
-                    {/* Member preview: up to 5 members */}
-                    {overview.memberPreview && overview.memberPreview.length > 0 && (
-                      <div className="mb-3 space-y-1.5">
-                        {overview.memberPreview.map((m) => (
-                          <div key={m.id} className="flex items-center gap-2">
-                            <span className="inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[10px] font-bold text-white"
-                              style={{ backgroundColor: 'var(--accent-primary)' }}>
-                              {m.user.fullName.charAt(0).toUpperCase()}
-                            </span>
-                            <span className="flex-1 truncate text-xs" style={{ color: 'var(--text-primary)' }}>{m.user.fullName}</span>
-                            <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{ROLE_LABELS[m.roleInWorkspace] ?? m.roleInWorkspace}</span>
-                          </div>
-                        ))}
-                        {overview.members > 5 && (
-                          <p className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                            +{overview.members - 5} more
-                          </p>
-                        )}
-                      </div>
-                    )}
-                    {overview.members === 0 ? (
-                      <button type="button" onClick={() => setActiveTab('members')}
-                        className="w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                        style={{ backgroundColor: 'var(--state-warning-soft)', color: 'var(--state-warning)' }}>
-                        No members added — Add Members →
-                      </button>
-                    ) : canManageWs ? (
-                      <button type="button" onClick={() => setActiveTab('members')}
-                        className="w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--accent-soft)')}
-                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                        Manage Members →
-                      </button>
-                    ) : (
-                      <button type="button" onClick={() => setActiveTab('members')}
-                        className="w-full rounded-lg py-1.5 text-xs font-medium transition-colors"
-                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--accent-soft)')}
-                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                        View Team →
-                      </button>
-                    )}
-                  </SummaryCard>
-                  </div>
-
-                  {/* Column 3: Recent Activity — placed higher (top of its own column, not pushed below a 2x2 grid) */}
-                  <div className="sm:col-span-2 lg:col-span-1 rounded-xl border overflow-hidden"
-                    style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-                    <div className="flex items-center justify-between border-b px-4 py-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
-                      <p className="pl-2 text-[11px] font-semibold uppercase tracking-wide"
-                        style={{ color: 'var(--text-muted)', borderLeft: '3px solid var(--text-muted)' }}>
-                        Recent Activity
-                      </p>
-                      <button type="button" onClick={() => setActiveTab('activity')}
-                        className="text-xs font-medium" style={{ color: 'var(--accent-primary)' }}>
-                        View all →
-                      </button>
-                    </div>
-                    {overview.recentActivity.length === 0 ? (
-                      <div className="flex items-center gap-3 px-4 py-6">
-                        <Activity className="h-5 w-5 flex-shrink-0" style={{ color: 'var(--text-disabled)' }} />
-                        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No activity yet in this workspace.</p>
-                      </div>
-                    ) : (
-                      overview.recentActivity.slice(0, 5).map((entry, i, arr) => {
-                        const actor = entry.actor?.fullName ?? 'System';
-                        const entity = ENTITY_LABELS[entry.entityType] ?? entry.entityType;
-                        const titlePart = entry.entityTitle
-                          ? ` "${entry.entityTitle.replace(/\[SAMPLE\]\s*/g, '')}"`
-                          : '';
-                        const verb: Record<string, string> = {
-                          CREATE: 'created', CREATED: 'created',
-                          UPDATE: 'updated', UPDATED: 'updated',
-                          DELETE: 'deleted', DELETED: 'deleted',
-                          APPROVE: 'approved', APPROVED: 'approved',
-                          REJECT: 'rejected', REJECTED: 'rejected',
-                          SUBMITTED: 'submitted evidence for',
-                          VERIFIED: 'verified',
-                          CLOSED: 'closed',
-                          UPLOADED: 'uploaded',
-                          DOWNLOADED: 'downloaded',
-                          MEMBER_ADDED: 'added a member to',
-                          MEMBER_REMOVED: 'removed a member from',
-                        };
-                        const actionText = verb[entry.action] ?? entry.action.toLowerCase().replace(/_/g, ' ');
-                        return (
-                          <div key={entry.id} className="flex items-start gap-3 px-4 py-2.5"
-                            style={{ borderBottom: i < arr.length - 1 ? '1px solid var(--border-subtle)' : undefined }}>
-                            <span className="mt-0.5 flex-shrink-0" style={{ color: 'var(--accent-primary)' }}>
-                              <EntityIcon type={entry.entityType} />
-                            </span>
-                            <p className="flex-1 text-xs leading-relaxed" style={{ color: 'var(--text-primary)' }}>
-                              <span className="font-medium">{actor}</span>
-                              {' '}<span style={{ color: 'var(--text-muted)' }}>{actionText}</span>
-                              {' '}<span style={{ color: 'var(--text-muted)' }}>{entity.toLowerCase()}</span>
-                              {titlePart && <span className="font-medium" style={{ color: 'var(--text-primary)' }}>{titlePart}</span>}
-                            </p>
-                            <span className="flex-shrink-0 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                              {relativeTime(entry.createdAt)}
-                            </span>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
+                <NeedsAttentionPanel workspace={workspace} overview={overview} perms={overviewPerms} onAction={handleOverviewAction} />
+                <TaskSummaryPanel workspace={workspace} perms={overviewPerms} onAction={handleOverviewAction} />
+                <RecentActivityPanel entries={overview.recentActivity} onViewAll={() => setActiveTab('activity')} />
+                <WorkspaceDetailsPanel workspace={workspace} overview={overview} perms={overviewPerms} onAction={handleOverviewAction} />
               </>
-            ) : !overviewLoading ? (
-              <div className="flex justify-center py-16">
-                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No overview data available.</p>
-              </div>
-            ) : null}
+            )}
           </div>
         </div>
       )}
 
       {/* ── MEMBERS TAB ──────────────────────────────────────────────────────── */}
       {activeTab === 'members' && (
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="mx-auto max-w-4xl">
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  Workspace Members
-                  <span className="ml-2 text-xs font-normal" style={{ color: 'var(--text-muted)' }}>({members.length})</span>
-                </h2>
-                <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  Add users who need operational access to tasks, documents, and issues in this workspace. Users with elevated system roles can view workspaces without being listed here.
-                </p>
-                {workspace.visibility === 'PRIVATE' && (
-                  <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    {isElevatedAccess
-                      ? 'Private workspace — listed members and authorized global business controllers can access this workspace and its content.'
-                      : 'Private workspace — access is limited to listed members of this workspace.'}
-                  </p>
-                )}
-                {workspace.visibility === 'DEPARTMENT' && (
-                  <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Department workspace — members of the {workspace.department?.name ?? 'linked department'} and listed members have access.
-                  </p>
-                )}
-              </div>
-              {canManageMembers && (
-                <button type="button" onClick={() => setShowAddMember(true)}
-                  className="flex shrink-0 items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                  style={{ backgroundColor: 'var(--accent-primary)' }}>
-                  <Plus className="h-4 w-4" /> Add Member
-                </button>
-              )}
-            </div>
-
-            {/* Search + filter toolbar */}
-            <div className="mb-3 flex flex-wrap items-center gap-2">
-              <div className="relative flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}>
-                <Search className="h-3.5 w-3.5 flex-shrink-0" style={{ color: 'var(--text-muted)' }} />
-                <input type="text" placeholder="Search members…" value={memberSearch}
-                  onChange={(e) => setMemberSearch(e.target.value)}
-                  className="w-36 bg-transparent text-sm outline-none"
-                  style={{ color: 'var(--text-primary)' }} />
-                {memberSearch && (
-                  <button type="button" onClick={() => setMemberSearch('')} style={{ color: 'var(--text-muted)' }}>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-              <select value={memberRoleFilter} onChange={(e) => setMemberRoleFilter(e.target.value)}
-                className="rounded-lg border px-2.5 py-1.5 text-sm outline-none cursor-pointer"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                <option value="">All Roles</option>
-                <option value="OWNER">Owner</option>
-                <option value="MANAGER">Manager</option>
-                <option value="MEMBER">Member</option>
-                <option value="VIEWER">Viewer</option>
-              </select>
-              {(memberSearch || memberRoleFilter) && (
-                <button type="button" onClick={() => { setMemberSearch(''); setMemberRoleFilter(''); }}
-                  className="text-xs font-medium" style={{ color: 'var(--accent-primary)' }}>
-                  Clear
-                </button>
-              )}
-            </div>
-
-            {/* Role legend */}
-            <div className="mb-3 flex flex-wrap gap-x-5 gap-y-1 rounded-lg border px-4 py-2.5"
-              style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
-              {([
-                { role: 'Viewer', desc: 'Read-only access' },
-                { role: 'Member', desc: 'Collaborate on tasks, documents, and issues' },
-                { role: 'Manager', desc: 'Manage workspace work and members' },
-                { role: 'Owner', desc: 'Full workspace control' },
-              ] as const).map(({ role, desc }) => (
-                <div key={role} className="flex items-center gap-1">
-                  <span className="text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>{role}:</span>
-                  <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{desc}</span>
-                </div>
-              ))}
-            </div>
-
-            {(() => {
-              const filteredMembers = members.filter((m) => {
-                if (memberRoleFilter && m.roleInWorkspace !== memberRoleFilter) return false;
-                if (memberSearch) {
-                  const q = memberSearch.toLowerCase();
-                  if (!m.user.fullName.toLowerCase().includes(q) && !m.user.email.toLowerCase().includes(q)) return false;
-                }
-                return true;
-              });
-
-              return membersLoading ? (
-                <div className="flex justify-center py-12"><Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} /></div>
-              ) : members.length === 0 ? (
-                <div className="flex flex-col items-center gap-3 py-12">
-                  <Users className="h-10 w-10" style={{ color: 'var(--text-disabled)' }} />
-                  <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>No operational members assigned</p>
-                  <p className="text-xs text-center max-w-xs" style={{ color: 'var(--text-muted)' }}>
-                    Add at least one Member or Manager to make this workspace operational.
-                    {workspace.visibility === 'PRIVATE' ? ' Private workspaces are inaccessible to staff until a member is added.' : ''}
-                  </p>
-                </div>
-              ) : filteredMembers.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-10">
-                  <Search className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                  <p className="text-sm" style={{ color: 'var(--text-muted)' }}>No members match the current filter.</p>
-                </div>
-              ) : (
-              <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-                <table className="w-full border-collapse">
-                  <thead>
-                    <tr style={{ borderBottom: '1px solid var(--border-default)' }}>
-                      {([...['Member', 'Department', 'System Access', 'Workspace Role'], ...(canManageMembers ? [''] : [])]).map((h) => (
-                        <th key={h} className="px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide"
-                          style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-subtle)' }}>
-                          {h}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {filteredMembers.map((m) => (
-                      <tr key={m.id} style={{ borderBottom: '1px solid var(--border-subtle)' }}
-                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'transparent')}>
-                        <td className="px-4 py-3">
-                          <div className="flex items-center gap-2">
-                            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white"
-                              style={{ backgroundColor: 'var(--accent-primary)' }}>
-                              {m.user.fullName.charAt(0).toUpperCase()}
-                            </div>
-                            <div>
-                              <p className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>{m.user.fullName}</p>
-                              <p className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{m.user.email}</p>
-                            </div>
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-secondary)' }}>
-                          {m.user.department?.name ?? <span style={{ color: 'var(--text-disabled)' }}>—</span>}
-                        </td>
-                        <td className="px-4 py-3">
-                          <div className="flex flex-wrap gap-1">
-                            {m.user.userRoles.length === 0
-                              ? <span className="text-xs" style={{ color: 'var(--text-disabled)' }}>—</span>
-                              : m.user.userRoles.slice(0, 2).map((ur) => (
-                                <span key={ur.role.name} className="inline-flex rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                  style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-primary)' }}>
-                                  {ur.role.displayName}
-                                </span>
-                              ))}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3">
-                          {canManageMembers && m.roleInWorkspace !== 'OWNER' ? (
-                            <select
-                              value={m.roleInWorkspace}
-                              disabled={roleChangeLoading === m.id}
-                              onChange={(e) => void handleChangeRole(m.id, e.target.value)}
-                              className="rounded-lg border px-2 py-1 text-xs"
-                              style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                              <option value="VIEWER">Viewer</option>
-                              <option value="MEMBER">Member</option>
-                              <option value="MANAGER">Manager</option>
-                            </select>
-                          ) : (
-                            <span className="inline-flex rounded-full px-2 py-0.5 text-xs font-medium"
-                              style={{ backgroundColor: 'var(--bg-muted)', color: 'var(--text-secondary)' }}>
-                              {ROLE_LABELS[m.roleInWorkspace] ?? m.roleInWorkspace}
-                            </span>
-                          )}
-                        </td>
-                        {canManageMembers && (
-                          <td className="px-4 py-3">
-                            <div className="flex items-center gap-1">
-                              <button type="button" title="Copy email" onClick={() => { void navigator.clipboard.writeText(m.user.email); showToast('Email copied'); }}
-                                className="rounded p-1 transition-colors" style={{ color: 'var(--text-muted)' }}
-                                onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--text-primary)')}
-                                onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}>
-                                <Copy className="h-3.5 w-3.5" />
-                              </button>
-                              {m.roleInWorkspace !== 'OWNER' && (
-                                <button type="button" title="Remove member" onClick={() => void handleRemoveMember(m.id)}
-                                  className="rounded p-1 transition-colors" style={{ color: 'var(--text-muted)' }}
-                                  onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--state-error)')}
-                                  onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}>
-                                  <Trash2 className="h-3.5 w-3.5" />
-                                </button>
-                              )}
-                            </div>
-                          </td>
-                        )}
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-              );
-            })()}
-
-            {/* Add Member modal */}
-            {showAddMember && (
-              <div className="fixed inset-0 z-50 flex items-center justify-center" style={{ backgroundColor: 'rgba(0,0,0,0.4)' }}>
-                <div className="w-full max-w-md rounded-xl border shadow-xl p-6" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-default)' }}>
-                  <div className="mb-4 flex items-center justify-between">
-                    <h3 className="text-base font-semibold" style={{ color: 'var(--text-primary)' }}>Add Workspace Member</h3>
-                    <button type="button" onClick={() => setShowAddMember(false)} style={{ color: 'var(--text-muted)' }}><X className="h-4 w-4" /></button>
-                  </div>
-                  <form onSubmit={(e) => void handleAddMember(e)} className="flex flex-col gap-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>User *</label>
-                      <select required value={addUserId} onChange={(e) => setAddUserId(e.target.value)}
-                        className="w-full rounded-lg border px-3 py-1.5 text-sm"
-                        style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                        <option value="">Select a user…</option>
-                        {allUsers.filter((u) => !members.some((m) => m.user.id === u.id))
-                          .map((u) => <option key={u.id} value={u.id}>{u.fullName} ({u.email})</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium" style={{ color: 'var(--text-secondary)' }}>Role in Workspace</label>
-                      <select value={addRoleInWs} onChange={(e) => setAddRoleInWs(e.target.value)}
-                        className="w-full rounded-lg border px-3 py-1.5 text-sm"
-                        style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-primary)' }}>
-                        <option value="VIEWER">Viewer</option>
-                        <option value="MEMBER">Member</option>
-                        <option value="MANAGER">Manager</option>
-                      </select>
-                    </div>
-                    {/* Permission preview */}
-                    <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
-                      <p className="mb-2 text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                        Access Preview — {ROLE_LABELS[addRoleInWs] ?? addRoleInWs}
-                      </p>
-                      {addRoleInWs === 'VIEWER' && (
-                        <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          <li>• Read-only access to workspace content</li>
-                          <li>• Can view tasks, pages, documents, and evidence</li>
-                          <li>• Cannot create, edit, upload, or submit anything</li>
-                          <li>• Cannot manage members</li>
-                        </ul>
-                      )}
-                      {addRoleInWs === 'MEMBER' && (
-                        <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          <li>• Can work on assigned tasks and submit evidence</li>
-                          <li>• Can create tasks, comments, and upload files</li>
-                          <li>• Cannot approve or reject (controlled by system role)</li>
-                          <li>• Cannot manage workspace members</li>
-                        </ul>
-                      )}
-                      {addRoleInWs === 'MANAGER' && (
-                        <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          <li>• Can manage workspace work and members</li>
-                          <li>• Can organise tasks, pages, and add/remove members</li>
-                          <li>• Can pin items and set workspace home page</li>
-                          <li>• Cannot delete the workspace</li>
-                        </ul>
-                      )}
-                      {addRoleInWs === 'OWNER' && (
-                        <ul className="space-y-0.5 text-[11px]" style={{ color: 'var(--text-secondary)' }}>
-                          <li>• Full workspace control</li>
-                          <li>• Can delete the workspace and all its content</li>
-                          <li>• Can transfer ownership and manage all members</li>
-                        </ul>
-                      )}
-                    </div>
-                    <div className="flex justify-end gap-2 pt-1">
-                      <button type="button" onClick={() => setShowAddMember(false)}
-                        className="rounded-lg border px-4 py-1.5 text-sm"
-                        style={{ borderColor: 'var(--border-default)', color: 'var(--text-secondary)' }}>Cancel</button>
-                      <button type="submit" disabled={addMemberLoading}
-                        className="flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-sm font-medium text-white disabled:opacity-60"
-                        style={{ backgroundColor: 'var(--accent-primary)' }}>
-                        {addMemberLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}Add Member
-                      </button>
-                    </div>
-                  </form>
-                </div>
-              </div>
-            )}
-          </div>
+        <div className="flex min-w-0 flex-1 bg-[var(--dash-bg)]">
+          <WorkspaceMembersTab
+            workspaceId={workspaceId}
+            workspaceName={workspace.name}
+            visibility={workspace.visibility}
+            departmentName={workspace.department?.name ?? null}
+            members={members}
+            loading={membersLoading}
+            loadError={membersError}
+            onReload={() => void loadMembers()}
+            onChanged={() => { void loadMembers(); setOverviewStale(true); setActivityStale(true); debouncedRefreshWorkspace(); }}
+            canManage={canManageMembers}
+            users={allUsers}
+            onRetryUsers={loadDirectoryUsers}
+            showAdd={showAddMember}
+            onShowAddChange={setShowAddMember}
+            toast={showToast}
+          />
         </div>
       )}
 
       {/* ── DOCUMENTS TAB ────────────────────────────────────────────────────── */}
       {activeTab === 'documents' && (
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex flex-1 bg-[var(--dash-bg)]">
           <WorkspaceDocumentsTab
             workspaceId={workspaceId}
             workspaceName={workspace.name}
             refreshKey={docsRefreshKey}
             canCollaborate={canCollaborate}
+            onGoToTasks={() => setActiveTab('tasks')}
+            initialStatus={attentionDocStatus}
           />
         </div>
       )}
 
       {/* ── NCR/CAPA TAB ─────────────────────────────────────────────────────── */}
       {activeTab === 'ncr' && (
-        <div className="flex flex-1 overflow-hidden">
+        <div className="flex min-w-0 flex-1 bg-[var(--dash-bg)]">
           <WorkspaceNcrTab
             workspaceId={workspaceId}
             workspaceName={workspace.name}
             refreshKey={ncrRefreshKey}
             canCollaborate={canCollaborate}
+            canCreate={canCreateIssue}
+            raiseRequestKey={raiseIssueKey}
+            initialRecordId={ncrOpenId ?? urlNcrId}
+            onInitialRecordClosed={() => setNcrOpenId(null)}
+            initialOverdueOnly={attentionIssueFilter?.overdueOnly}
+            initialStatus={attentionIssueFilter?.status}
           />
         </div>
       )}
 
       {/* ── ACTIVITY TAB ─────────────────────────────────────────────────────── */}
       {activeTab === 'activity' && (
-        <div className="flex-1 overflow-y-auto p-6">
-          <div className="mx-auto max-w-3xl">
-            {/* Tab header — role-specific title and description (Part 8) */}
-            <div className="mb-4 flex items-center justify-between">
-              <div>
-                <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                  {canManageWs ? 'Workspace Activity' : 'My Relevant Activity'}
-                </h2>
-                <p className="mt-0.5 text-xs" style={{ color: 'var(--text-muted)' }}>
-                  {canManageWs
-                    ? 'All recorded business changes and actions in this workspace.'
-                    : 'Activity related to your assigned work, comments, files, issues, and workspace access.'}
-                </p>
-              </div>
-              <button type="button" onClick={() => void loadActivity()}
-                disabled={activityLoading}
-                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-muted)')}
-                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}>
-                <RefreshCw className={`h-3.5 w-3.5 ${activityLoading ? 'animate-spin' : ''}`} />Refresh
-              </button>
-            </div>
-
-            {/* Stale banner */}
-            {activityStale && !activityLoading && (
-              <div className="mb-4 flex items-center justify-between rounded-lg border px-4 py-2.5"
-                style={{ borderColor: 'var(--accent-primary)', backgroundColor: 'var(--accent-soft)' }}>
-                <span className="text-sm" style={{ color: 'var(--accent-primary)' }}>
-                  {canManageWs ? 'Workspace activity has been updated.' : 'New relevant activity may be available.'}
-                </span>
-                <button type="button" onClick={() => void loadActivity()}
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium text-white"
-                  style={{ backgroundColor: 'var(--accent-primary)' }}>
-                  <RefreshCw className="h-3.5 w-3.5" />Refresh
-                </button>
-              </div>
-            )}
-
-            {/* Toolbar */}
-            <div className="mb-4 flex flex-wrap items-center gap-2">
-              <div className="relative flex items-center gap-1.5 rounded-lg border px-2.5 py-1.5"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}>
-                <Search className="h-3.5 w-3.5 flex-shrink-0" style={{ color: 'var(--text-muted)' }} />
-                <input type="text" placeholder="Search by actor or item…" value={activitySearch}
-                  onChange={(e) => setActivitySearch(e.target.value)}
-                  className="w-40 bg-transparent text-xs outline-none"
-                  style={{ color: 'var(--text-primary)' }} />
-                {activitySearch && (
-                  <button type="button" onClick={() => setActivitySearch('')} style={{ color: 'var(--text-muted)' }}>
-                    <X className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-              {/* Role-specific entity filter options (Part 9) */}
-              <select value={activityEntityFilter} onChange={(e) => setActivityEntityFilter(e.target.value)}
-                className="rounded-lg border px-2.5 py-1.5 text-xs outline-none cursor-pointer"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                {canManageWs ? (
-                  <>
-                    <option value="">All Types</option>
-                    <option value="TASK">Tasks</option>
-                    <option value="DOCUMENT">Documents</option>
-                    <option value="FILE_ATTACHMENT">Files</option>
-                    <option value="NCR_CAPA">Issues</option>
-                    <option value="PROJECT">Workspace & Members</option>
-                  </>
-                ) : (
-                  <>
-                    <option value="">All Relevant</option>
-                    <option value="TASK">My Tasks</option>
-                    <option value="NCR_CAPA">Issues</option>
-                    <option value="DOCUMENT">Documents</option>
-                    <option value="PROJECT">Access Changes</option>
-                  </>
-                )}
-              </select>
-              {(activitySearch || activityEntityFilter) && (
-                <button type="button" onClick={() => { setActivitySearch(''); setActivityEntityFilter(''); }}
-                  className="text-xs font-medium" style={{ color: 'var(--accent-primary)' }}>
-                  Clear filters
-                </button>
-              )}
-            </div>
-
-            {activityLoading && activity.length === 0 ? (
-              <div className="flex justify-center py-12">
-                <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-              </div>
-            ) : activityError ? (
-              <div className="flex flex-col items-center gap-3 py-16">
-                <AlertCircle className="h-8 w-8" style={{ color: 'var(--state-error)' }} />
-                <p className="text-sm" style={{ color: 'var(--state-error)' }}>We couldn&apos;t load your activity.</p>
-                <button type="button" onClick={() => void loadActivity()}
-                  className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
-                  style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                  <RefreshCw className="h-3.5 w-3.5" /> Retry
-                </button>
-              </div>
-            ) : activity.length === 0 ? (
-              <div className="flex flex-col items-center gap-3 py-16">
-                <Activity className="h-10 w-10" style={{ color: 'var(--text-disabled)' }} />
-                <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>
-                  {canManageWs ? 'No workspace activity recorded yet.' : 'No relevant activity yet.'}
-                </p>
-                <p className="text-xs text-center max-w-xs" style={{ color: 'var(--text-muted)' }}>
-                  {canManageWs
-                    ? 'All recorded business changes and actions will appear here.'
-                    : 'Assignments, comments, files, mentions, and access changes related to you will appear here.'}
-                </p>
-              </div>
-            ) : (() => {
-              const searchLower = activitySearch.toLowerCase();
-              const filtered = activity.filter((e) => {
-                if (activityEntityFilter && e.entityType !== activityEntityFilter) return false;
-                if (activitySearch && !(
-                  (e.actor?.fullName ?? '').toLowerCase().includes(searchLower) ||
-                  (e.entityTitle ?? '').toLowerCase().includes(searchLower)
-                )) return false;
-                return true;
-              });
-
-              if (filtered.length === 0) {
-                return (
-                  <div className="flex flex-col items-center gap-3 py-16">
-                    <Search className="h-10 w-10" style={{ color: 'var(--text-disabled)' }} />
-                    <p className="text-sm font-medium" style={{ color: 'var(--text-secondary)' }}>No matching activity</p>
-                    <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Try adjusting your search or filter.</p>
-                  </div>
-                );
+        <div className="flex min-w-0 flex-1 bg-[var(--dash-bg)]">
+          <WorkspaceActivityTab
+            workspaceId={workspaceId}
+            workspaceName={workspace.name}
+            view={activityView}
+            onViewChange={setActivityView}
+            fullHistory={isElevatedAccess || myWsRole === 'MANAGER' || myWsRole === 'OWNER'}
+            canExport={canManageWs}
+            stale={activityStale}
+            onStaleCleared={clearActivityStale}
+            onView={(e) => {
+              // Existing destinations only; permissions are re-checked by each destination's API.
+              const attachmentId = e.newValue && typeof e.newValue.attachmentId === 'string' ? e.newValue.attachmentId : null;
+              if (e.entityType === 'TASK' && e.entityId) {
+                const taskId = e.entityId;
+                setActiveTab('tasks');
+                setHighlightedFileId(attachmentId);
+                setSelectedTaskId(taskId);
+                if (token) apiGet<{ taskListId: string }>(`/tasks/${taskId}`, token)
+                  .then((t) => { if (t?.taskListId) setSelectedListId(t.taskListId); }).catch(() => {});
+              } else if (e.entityType === 'DOCUMENT' && e.entityId) {
+                router.push(`/documents/${e.entityId}`);
+              } else if (e.entityType === 'NCR_CAPA' && e.entityId) {
+                setNcrOpenId(e.entityId);
+                setActiveTab('ncr');
+              } else if (e.entityType === 'PROJECT') {
+                setActiveTab(e.action.startsWith('MEMBER_') ? 'members' : 'overview');
               }
-
-              const now = new Date();
-              const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-              const yesterdayStart = new Date(todayStart.getTime() - 86400000);
-
-              const groups: Array<{ label: string; entries: typeof filtered }> = [
-                { label: 'Today',     entries: filtered.filter((e) => new Date(e.createdAt) >= todayStart) },
-                { label: 'Yesterday', entries: filtered.filter((e) => new Date(e.createdAt) >= yesterdayStart && new Date(e.createdAt) < todayStart) },
-                { label: 'Earlier',   entries: filtered.filter((e) => new Date(e.createdAt) < yesterdayStart) },
-              ].filter((g) => g.entries.length > 0);
-
-              return (
-                <div className="space-y-4">
-                  {groups.map((group) => (
-                    <div key={group.label}>
-                      <p className="mb-2 px-1 text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
-                        {group.label}
-                      </p>
-                      <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)' }}>
-                        {group.entries.map((entry, i) => {
-                          const isClickable = entry.entityId && ['TASK', 'DOCUMENT', 'FILE_ATTACHMENT', 'NCR_CAPA'].includes(entry.entityType);
-                          function handleActivityClick() {
-                            if (!entry.entityId) return;
-                            if (entry.entityType === 'TASK') { setActiveTab('tasks'); setSelectedTaskId(entry.entityId); }
-                            else if (entry.entityType === 'DOCUMENT' || entry.entityType === 'FILE_ATTACHMENT') setActiveTab('documents');
-                            else if (entry.entityType === 'NCR_CAPA') setActiveTab('ncr');
-                          }
-                          return (
-                            <div key={entry.id}
-                              className={`flex items-start gap-3 px-4 py-3${isClickable ? ' cursor-pointer' : ''}`}
-                              style={{ borderBottom: i < group.entries.length - 1 ? '1px solid var(--border-subtle)' : undefined }}
-                              onClick={isClickable ? handleActivityClick : undefined}
-                              onMouseEnter={isClickable ? (e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)') : undefined}
-                              onMouseLeave={isClickable ? (e) => (e.currentTarget.style.backgroundColor = '') : undefined}>
-                              <div className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
-                                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
-                                <EntityIcon type={entry.entityType} />
-                              </div>
-                              <div className="flex-1 min-w-0">
-                                <p className="text-xs" style={{ color: 'var(--text-primary)' }}>
-                                  <span className="font-medium">{entry.actor?.fullName ?? 'System'}</span>
-                                  {' '}<span style={{ color: 'var(--text-muted)' }}>{(ACTION_LABELS[entry.action] ?? entry.action.replace(/_/g, ' ')).toLowerCase()}</span>
-                                  {' '}<span style={{ color: 'var(--text-muted)' }}>{(ENTITY_LABELS[entry.entityType] ?? entry.entityType).toLowerCase()}</span>
-                                  {entry.entityTitle ? <span className="font-medium"> &ldquo;{entry.entityTitle}&rdquo;</span> : null}
-                                </p>
-                                <p className="mt-0.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                                  {new Date(entry.createdAt).toLocaleString('en-GB', {
-                                    day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit',
-                                  })}
-                                  {' · '}{relativeTime(entry.createdAt)}
-                                  {isClickable && <span style={{ color: 'var(--accent-primary)' }}> · View →</span>}
-                                </p>
-                              </div>
-                              <span className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium"
-                                style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-muted)' }}>
-                                {ENTITY_LABELS[entry.entityType] ?? entry.entityType}
-                              </span>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              );
-            })()}
-          </div>
+            }}
+          />
         </div>
       )}
 
-      {/* ── TASKS TAB ────────────────────────────────────────────────────────── */}
+      {/* ── TASKS TAB (Unit 70 redesign — same data, handlers and permission gates) ── */}
       {activeTab === 'tasks' && (
-        <div className="flex flex-1 overflow-hidden">
-          {/* Task list sidebar */}
-          <aside className="flex w-56 flex-shrink-0 flex-col border-r"
-            style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}>
-            <div className="flex items-center justify-between px-3 py-2.5">
-              <span className="text-[11px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>Task Lists</span>
-              {canCreateTaskList && (
-                <button type="button" onClick={() => setShowCreateList(true)} title="New Task List"
-                  className="rounded p-0.5 transition-colors" style={{ color: 'var(--text-muted)' }}
-                  onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--accent-primary)')}
-                  onMouseLeave={(e) => (e.currentTarget.style.color = 'var(--text-muted)')}>
-                  <Plus className="h-4 w-4" />
-                </button>
-              )}
-            </div>
-            <nav className="flex flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-2">
-              {/* All Lists — shows tasks/expiry across every list in this workspace (req. #4) */}
-              {displayedTaskLists.length > 0 && (
-                <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)}
-                  className="mb-1 flex items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors"
-                  style={{
-                    backgroundColor: selectedListId === ALL_LISTS_ID ? 'var(--accent-soft)' : 'transparent',
-                    color: selectedListId === ALL_LISTS_ID ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                    fontWeight: selectedListId === ALL_LISTS_ID ? '600' : '400',
-                  }}
-                  onMouseEnter={(e) => { if (selectedListId !== ALL_LISTS_ID) e.currentTarget.style.backgroundColor = 'var(--bg-muted)'; }}
-                  onMouseLeave={(e) => { if (selectedListId !== ALL_LISTS_ID) e.currentTarget.style.backgroundColor = 'transparent'; }}>
-                  <ListTodo className="h-4 w-4 flex-shrink-0" />
-                  <span className="flex-1 truncate">All Lists</span>
-                  <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>
-                    {displayedTaskLists.reduce((sum, tl) => sum + tl._count.tasks, 0)}
-                  </span>
-                </button>
-              )}
-              {displayedTaskLists.length === 0 && (
-                <p className="px-2 py-4 text-xs" style={{ color: 'var(--text-disabled)' }}>No lists yet</p>
-              )}
-              {displayedTaskLists.map((tl, idx) => (
-                <div key={tl.id} className="group relative flex items-center">
-                  {renamingListId === tl.id ? (
-                    /* Inline rename input */
-                    <div className="flex flex-1 items-center gap-1 px-1 py-1">
-                      <input
-                        autoFocus
-                        type="text"
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter') void handleRenameList();
-                          if (e.key === 'Escape') { setRenamingListId(null); setRenameValue(''); }
-                        }}
-                        className="flex-1 rounded border px-2 py-1 text-xs outline-none min-w-0"
-                        style={{ borderColor: 'var(--accent-primary)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
-                      />
-                      <button type="button" onClick={() => void handleRenameList()} title="Save"
-                        className="rounded p-0.5 flex-shrink-0" style={{ color: 'var(--state-success)' }}>
-                        <CheckSquare className="h-3.5 w-3.5" />
-                      </button>
-                      <button type="button" onClick={() => { setRenamingListId(null); setRenameValue(''); }} title="Cancel"
-                        className="rounded p-0.5 flex-shrink-0" style={{ color: 'var(--text-muted)' }}>
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <>
-                      <button type="button" onClick={() => setSelectedListId(tl.id)}
-                        className="flex flex-1 min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left text-sm transition-colors"
-                        style={{
-                          backgroundColor: selectedListId === tl.id ? 'var(--accent-soft)' : 'transparent',
-                          color: selectedListId === tl.id ? 'var(--accent-primary)' : 'var(--text-secondary)',
-                          fontWeight: selectedListId === tl.id ? '600' : '400',
-                        }}
-                        onMouseEnter={(e) => { if (selectedListId !== tl.id) e.currentTarget.style.backgroundColor = 'var(--bg-muted)'; }}
-                        onMouseLeave={(e) => { if (selectedListId !== tl.id) e.currentTarget.style.backgroundColor = 'transparent'; }}>
-                        <ListTodo className="h-4 w-4 flex-shrink-0" />
-                        <span className="flex-1 truncate">{tl.name}</span>
-                        <span className="text-[11px]" style={{ color: 'var(--text-disabled)' }}>{tl._count.tasks}</span>
-                      </button>
-                      {/* Three-dot context menu — managers/owners only */}
-                      {canManageWs && (
-                        <div className="relative flex-shrink-0" ref={openListMenuId === tl.id ? listMenuRef : null}>
-                          <button type="button"
-                            onClick={(e) => { e.stopPropagation(); setOpenListMenuId((p) => p === tl.id ? null : tl.id); }}
-                            className="rounded p-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
-                            style={{ color: 'var(--text-muted)' }} title="List actions">
-                            <MoreHorizontal className="h-3.5 w-3.5" />
-                          </button>
-                          {openListMenuId === tl.id && (
-                            <div className="absolute left-0 top-full z-20 mt-1 overflow-hidden rounded-xl shadow-lg"
-                              style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)', minWidth: '150px' }}>
-                              <button type="button"
-                                onClick={() => { setRenamingListId(tl.id); setRenameValue(tl.name); setOpenListMenuId(null); }}
-                                className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left"
-                                style={{ color: 'var(--text-primary)' }}
-                                onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                                onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                <Pencil className="h-3 w-3 flex-shrink-0" />Rename
-                              </button>
-                              {displayedTaskLists.length > 1 && idx > 0 && (
-                                <button type="button" disabled={listReorderSaving}
-                                  onClick={() => { setOpenListMenuId(null); void moveListUp(tl.id); }}
-                                  className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left disabled:opacity-40"
-                                  style={{ color: 'var(--text-primary)' }}
-                                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                  <ChevronUp className="h-3 w-3 flex-shrink-0" />Move Up
-                                </button>
-                              )}
-                              {displayedTaskLists.length > 1 && idx < displayedTaskLists.length - 1 && (
-                                <button type="button" disabled={listReorderSaving}
-                                  onClick={() => { setOpenListMenuId(null); void moveListDown(tl.id); }}
-                                  className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left disabled:opacity-40"
-                                  style={{ color: 'var(--text-primary)' }}
-                                  onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
-                                  onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                  <ChevronDown className="h-3 w-3 flex-shrink-0" />Move Down
-                                </button>
-                              )}
-                              {isSuperAdmin && (
-                                <>
-                                  <div style={{ borderTop: '1px solid var(--border-default)', margin: '2px 0' }} />
-                                  <button type="button"
-                                    onClick={() => handleDeleteTaskList(tl.id)}
-                                    className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left"
-                                    style={{ color: 'var(--state-error)' }}
-                                    onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--state-error-soft)')}
-                                    onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                    <Trash2 className="h-3 w-3 flex-shrink-0" />Delete List
-                                  </button>
-                                </>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  )}
-                </div>
-              ))}
-              {listReorderSaving && (
-                <p className="px-3 py-1 text-[10px]" style={{ color: 'var(--text-muted)' }}>Saving order…</p>
-              )}
-            </nav>
-          </aside>
-
-          {/* Main task content */}
-          <main className="flex flex-1 flex-col overflow-hidden">
-            {!selectedListId ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2">
-                <ListTodo className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                  {displayedTaskLists.length === 0 ? 'Create a task list to get started' : 'Select a task list'}
-                </p>
-                {canManage && displayedTaskLists.length === 0 && (
-                  <button type="button" onClick={() => setShowCreateList(true)}
-                    className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}>
-                    <Plus className="h-4 w-4" /> New Task List
+        <div className="font-brand flex flex-1 flex-col bg-[var(--dash-bg)] text-[var(--dash-text)] lg:flex-row">
+          {/* ── Task-list navigation panel ─────────────────────────────────────── */}
+          <aside aria-label="Task lists" className={`flex w-full shrink-0 flex-col gap-[18px] border-b border-[var(--dash-border)] bg-[var(--ws-panel-bg)] px-[16px] pb-[22px] pt-[22px] lg:border-b-0 lg:border-r lg:px-[14px] ${compactTable ? 'lg:w-[220px] max-[1679px]:hidden' : 'lg:w-[236px]'}`}>
+            <section aria-labelledby="tl-lists">
+              <div className="flex items-center justify-between px-[4px] pb-[12px]">
+                <h3 id="tl-lists" className="text-[17px] font-semibold text-[var(--dash-text)]">Task lists</h3>
+                {canCreateTaskList && (
+                  <button type="button" onClick={() => setShowCreateList(true)} title="New task list" aria-label="New task list"
+                    className="flex h-[32px] w-[32px] items-center justify-center rounded-[8px] border border-[var(--dash-border)] bg-white text-[var(--dash-text)] transition-colors hover:border-[var(--border-strong)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)]">
+                    <Plus className="h-[17px] w-[17px]" strokeWidth={1.75} />
                   </button>
                 )}
               </div>
+              <nav className="flex flex-col gap-[3px] lg:max-h-[42vh] lg:overflow-y-auto max-lg:max-h-[220px] max-lg:overflow-y-auto">
+                {displayedTaskLists.length > 0 && (() => {
+                  const active = selectedListId === ALL_LISTS_ID;
+                  return (
+                    <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)} aria-current={active ? 'true' : undefined}
+                      className={`relative flex min-h-[40px] items-center gap-[10px] rounded-[9px] pl-[12px] pr-[8px] text-left text-[14.5px] transition-colors ${active ? 'bg-[var(--dash-red-soft)] font-semibold text-[var(--dash-red-text)]' : 'text-[var(--dash-text)] hover:bg-[var(--dash-gray-soft)]'}`}>
+                      {active && <span aria-hidden className="absolute bottom-[8px] left-0 top-[8px] w-[3px] rounded-r-[2px] bg-[var(--dash-accent)]" />}
+                      <Layers className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+                      <span className="flex-1 truncate">All lists</span>
+                      <span className={`rounded-[6px] px-[7px] py-[1px] text-[12.5px] font-medium tabular-nums ${active ? 'bg-white/70' : 'bg-[var(--dash-gray-soft)] text-[var(--dash-text-label)]'}`}>
+                        {displayedTaskLists.reduce((sum, tl) => sum + tl._count.tasks, 0)}
+                      </span>
+                    </button>
+                  );
+                })()}
+                {displayedTaskLists.length === 0 && (
+                  <p className="px-[4px] py-[10px] text-[13.5px] text-[var(--dash-text-secondary)]">No task lists yet</p>
+                )}
+                {displayedTaskLists.map((tl, idx) => {
+                  const active = selectedListId === tl.id;
+                  const ListIcon = taskListIcon(tl.name, false);
+                  return (
+                    <div key={tl.id} className="group relative flex items-center">
+                      {renamingListId === tl.id ? (
+                        <div className="flex flex-1 items-center gap-[4px] py-[4px]">
+                          <input autoFocus type="text" value={renameValue} aria-label="Task list name"
+                            onChange={(e) => setRenameValue(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') void handleRenameList();
+                              if (e.key === 'Escape') { setRenamingListId(null); setRenameValue(''); }
+                            }}
+                            className="min-w-0 flex-1 rounded-[7px] border border-[var(--dash-accent)] bg-white px-[8px] py-[6px] text-[13.5px] outline-none" />
+                          <button type="button" onClick={() => void handleRenameList()} title="Save" aria-label="Save name"
+                            className="rounded-[6px] p-[4px] text-[var(--dash-green-text)] hover:bg-[var(--dash-gray-soft)]"><Check className="h-[15px] w-[15px]" /></button>
+                          <button type="button" onClick={() => { setRenamingListId(null); setRenameValue(''); }} title="Cancel" aria-label="Cancel rename"
+                            className="rounded-[6px] p-[4px] text-[var(--dash-icon)] hover:bg-[var(--dash-gray-soft)]"><X className="h-[15px] w-[15px]" /></button>
+                        </div>
+                      ) : (
+                        <>
+                          <button type="button" onClick={() => setSelectedListId(tl.id)} aria-current={active ? 'true' : undefined}
+                            className={`relative flex min-h-[40px] min-w-0 flex-1 items-center gap-[10px] rounded-[9px] pl-[12px] pr-[8px] text-left text-[14.5px] transition-colors ${active ? 'bg-[var(--dash-red-soft)] font-semibold text-[var(--dash-red-text)]' : 'text-[var(--dash-text)] hover:bg-[var(--dash-gray-soft)]'}`}>
+                            {active && <span aria-hidden className="absolute bottom-[8px] left-0 top-[8px] w-[3px] rounded-r-[2px] bg-[var(--dash-accent)]" />}
+                            <ListIcon className="h-[17px] w-[17px] shrink-0" strokeWidth={1.75} />
+                            <span className="flex-1 truncate" title={tl.name}>{tl.name}</span>
+                            <span className={`rounded-[6px] px-[7px] py-[1px] text-[12.5px] font-medium tabular-nums ${active ? 'bg-white/70' : 'bg-[var(--dash-gray-soft)] text-[var(--dash-text-label)]'} ${canManageWs ? 'group-hover:opacity-0 group-focus-within:opacity-0' : ''}`}>{tl._count.tasks}</span>
+                          </button>
+                          {canManageWs && (
+                            <div className="absolute right-[4px] flex-shrink-0" ref={openListMenuId === tl.id ? listMenuRef : null}>
+                              <button type="button" aria-label={`Actions for ${tl.name}`} title="List actions"
+                                onClick={(e) => { e.stopPropagation(); setOpenListMenuId((p) => p === tl.id ? null : tl.id); }}
+                                className={`rounded-[6px] p-[4px] text-[var(--dash-icon)] transition-opacity hover:bg-white focus-visible:opacity-100 ${openListMenuId === tl.id ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'}`}>
+                                <MoreHorizontal className="h-[16px] w-[16px]" />
+                              </button>
+                              {openListMenuId === tl.id && (
+                                <div role="menu" className="absolute right-0 top-full z-30 mt-[4px] min-w-[170px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] shadow-[0_8px_24px_rgba(16,24,40,0.12)]">
+                                  {listMenuItems(tl, idx).map((it) => (
+                                    <button key={it.label} type="button" role="menuitem" disabled={it.disabled} onClick={it.act}
+                                      className="flex h-[36px] w-full items-center gap-[10px] px-[12px] text-left text-[14px] transition-colors hover:bg-[var(--dash-table-head)] disabled:opacity-40"
+                                      style={{ color: it.danger ? 'var(--dash-red-text)' : 'var(--dash-text)' }}>
+                                      <it.icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />{it.label}
+                                    </button>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  );
+                })}
+                {listReorderSaving && <p className="px-[12px] py-[4px] text-[12px] text-[var(--dash-text-secondary)]">Saving order…</p>}
+              </nav>
+            </section>
+
+            {selectedListId && (
+              <div className="grid gap-[18px] sm:grid-cols-2 lg:grid-cols-1">
+                <ListProgressPanel progress={listProgress} loading={tasksLoadedFor !== selectedListId && !tasksError} />
+                <ExpirySummaryPanel counts={scopeExpiryCounts} loading={expiryFilesLoading && !expiryFilesLoaded}
+                  error={!!expiryFilesError && !expiryFilesLoaded} onRetry={() => void loadExpiryFiles()}
+                  active={expiryFilter === 'all' ? 'all' : expiryFilter as ExpiryKind}
+                  onOpen={(k) => { setExpiryListScope(null); setExpiryFilter(k); setShowExpiryBanner(false); }} />
+              </div>
+            )}
+          </aside>
+
+          {/* ── Main task area ─────────────────────────────────────────────────── */}
+          <main className={`flex min-w-0 flex-1 flex-col px-4 pb-6 pt-[22px] sm:px-6 ${compactTable ? 'lg:px-[16px]' : 'lg:px-[26px]'}`}>
+            {!selectedListId ? (
+              <EmptyState icon={ListChecks} title={displayedTaskLists.length === 0 ? 'Create a task list to get started' : 'Select a task list'}>
+                {canCreateTaskList && displayedTaskLists.length === 0 && (
+                  <button type="button" onClick={() => setShowCreateList(true)} className={RED_BTN}>
+                    <Plus className="h-[17px] w-[17px]" />New task list
+                  </button>
+                )}
+              </EmptyState>
             ) : (
-              <div className="flex flex-1 flex-col overflow-hidden">
-                {/* Task list header */}
-                <div className="flex items-center justify-between border-b px-6 py-3"
-                  style={{ borderColor: 'var(--border-default)' }}>
-                  <div>
-                    <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>
-                      {selectedListId === ALL_LISTS_ID ? 'All Lists' : selectedList?.name}
-                    </h2>
-                    {selectedListId === ALL_LISTS_ID ? (
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>Tasks and files across every task list in this workspace</p>
-                    ) : selectedList?.description && (
-                      <p className="text-xs" style={{ color: 'var(--text-muted)' }}>{selectedList.description}</p>
+              <>
+                {/* Header: icon · name · list menu | search · sort · add */}
+                <div className="flex flex-wrap items-center gap-x-[16px] gap-y-[12px] pb-[18px]">
+                  <div className={`flex flex-1 items-center gap-[14px] ${compactTable ? 'min-w-[170px]' : 'min-w-0'}`}>
+                    {(() => {
+                      const all = selectedListId === ALL_LISTS_ID;
+                      const HeadIcon = taskListIcon(selectedList?.name, all);
+                      return (
+                        <span aria-hidden className="flex h-[44px] w-[44px] shrink-0 items-center justify-center rounded-[11px] bg-[var(--dash-red-soft)] text-[var(--dash-red-text)]">
+                          <HeadIcon className="h-[22px] w-[22px]" strokeWidth={1.75} />
+                        </span>
+                      );
+                    })()}
+                    <div className="min-w-0">
+                      <h2 className="truncate text-[24px] font-bold tracking-[-0.02em] text-[var(--dash-text)]" title={selectedList?.name}>
+                        {selectedListId === ALL_LISTS_ID ? 'All lists' : selectedList?.name}
+                      </h2>
+                      {selectedListId === ALL_LISTS_ID ? (
+                        <p className="text-[13.5px] text-[var(--dash-text-secondary)]">Tasks and files across every task list in this workspace</p>
+                      ) : selectedList?.description ? (
+                        <p className="truncate text-[13.5px] text-[var(--dash-text-secondary)]">{selectedList.description}</p>
+                      ) : null}
+                    </div>
+                    {selectedListId !== ALL_LISTS_ID && selectedList && canManageWs && (() => {
+                      const idx = displayedTaskLists.findIndex((tl) => tl.id === selectedList.id);
+                      return (
+                        <div className="relative shrink-0" ref={listHeaderMenuRef}>
+                          <button type="button" aria-label={`Actions for ${selectedList.name}`} aria-haspopup="menu" aria-expanded={showListHeaderMenu}
+                            onClick={() => setShowListHeaderMenu((v) => !v)}
+                            className="flex h-[32px] w-[32px] items-center justify-center rounded-[8px] text-[var(--dash-icon)] hover:bg-white">
+                            <MoreHorizontal className="h-[19px] w-[19px]" />
+                          </button>
+                          {showListHeaderMenu && (
+                            <div role="menu" className="absolute left-0 top-full z-30 mt-[4px] min-w-[180px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] shadow-[0_8px_24px_rgba(16,24,40,0.12)]">
+                              {listMenuItems(selectedList, idx).map((it) => (
+                                <button key={it.label} type="button" role="menuitem" disabled={it.disabled}
+                                  onClick={() => { setShowListHeaderMenu(false); it.act(); }}
+                                  className="flex h-[36px] w-full items-center gap-[10px] px-[12px] text-left text-[14px] transition-colors hover:bg-[var(--dash-table-head)] disabled:opacity-40"
+                                  style={{ color: it.danger ? 'var(--dash-red-text)' : 'var(--dash-text)' }}>
+                                  <it.icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />{it.label}
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-[10px]">
+                    <label className={`flex h-[42px] w-full min-w-0 items-center gap-[10px] rounded-[9px] border border-[var(--dash-border)] bg-white px-[13px] focus-within:ring-2 focus-within:ring-[var(--dash-accent)] ${compactTable ? 'sm:w-[180px] 2xl:w-[220px]' : 'sm:w-[260px] 2xl:w-[290px]'}`}>
+                      <Search aria-hidden className="h-[18px] w-[18px] shrink-0 text-[var(--dash-icon)]" strokeWidth={1.75} />
+                      <input ref={taskSearchRef} type="search" placeholder="Search tasks" aria-label="Search tasks" value={taskSearch}
+                        onChange={(e) => setTaskSearch(e.target.value)}
+                        className="min-w-0 flex-1 bg-transparent text-[14.5px] text-[var(--dash-text)] outline-none placeholder:text-[var(--dash-text-secondary)]" />
+                      {taskSearch ? (
+                        <button type="button" onClick={() => setTaskSearch('')} aria-label="Clear search" className="text-[var(--dash-icon)]"><X className="h-[15px] w-[15px]" /></button>
+                      ) : (
+                        <kbd className="hidden h-[22px] min-w-[22px] items-center justify-center rounded-[5px] border border-[var(--dash-border)] px-[6px] font-sans text-[12px] text-[var(--dash-text-secondary)] sm:inline-flex" title="Press / to search">/</kbd>
+                      )}
+                    </label>
+                    {/* Beside the docked panel the expiry filter moves here (icon-only) to keep the filter tabs on one row. */}
+                    {compactTable && (
+                      <SelectButton icon={CalendarDays} ariaLabel="Filter by file expiry" value={expiryFilter} iconOnly={compactTable}
+                        onChange={(v) => { const x = v as ExpiryFilter; setExpiryFilter(x); if (x === 'all') setShowExpiryBanner(false); }}
+                        options={[
+                          { value: 'all',           label: 'Expiry: All' },
+                          { value: 'expired',       label: `Expired files (${scopeExpiryCounts.expired})` },
+                          { value: 'expiring_soon', label: `Expiring soon (${scopeExpiryCounts.expiring})` },
+                          { value: 'missing',       label: `Missing expiry date (${scopeExpiryCounts.missing})` },
+                        ]} />
+                    )}
+                    <SelectButton icon={ArrowDownWideNarrow} ariaLabel="Sort tasks" value={taskSort} iconOnly={compactTable}
+                      onChange={(v) => setTaskSort(v as TaskSort)}
+                      options={[
+                        { value: 'manual',           label: 'Manual order' },
+                        { value: 'newest-created',   label: 'Newest first' },
+                        { value: 'oldest-created',   label: 'Oldest first' },
+                        { value: 'recently-updated', label: 'Recently updated' },
+                        { value: 'oldest-updated',   label: 'Least recently updated' },
+                        { value: 'expiry-urgency',   label: 'Expiry urgency' },
+                      ]} />
+                    {canAddTask && (
+                      <div className="relative" ref={listPickerRef}>
+                        <button type="button" className={compactTable ? `${RED_BTN} !w-[42px] !px-0` : RED_BTN} aria-haspopup={selectedListId === ALL_LISTS_ID ? 'menu' : undefined}
+                          aria-label={compactTable ? 'Add task' : undefined} title={compactTable ? 'Add task' : undefined}
+                          onClick={() => {
+                            // All Lists has no single target list: ask which list instead of guessing.
+                            if (selectedListId === ALL_LISTS_ID) { setShowListPicker((v) => !v); return; }
+                            setCreateTaskListId(null); setShowCreateTask(true);
+                          }}>
+                          <Plus className="h-[18px] w-[18px]" strokeWidth={2} />{!compactTable && 'Add task'}
+                        </button>
+                        {showListPicker && (
+                          <div role="menu" aria-label="Add task to list" className="absolute right-0 top-full z-30 mt-[6px] w-[250px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] shadow-[0_8px_24px_rgba(16,24,40,0.12)]">
+                            <p className="px-[12px] pb-[6px] pt-[2px] text-[12.5px] font-medium text-[var(--dash-text-secondary)]">Add task to which list?</p>
+                            <div className="max-h-[260px] overflow-y-auto">
+                              {displayedTaskLists.map((tl) => {
+                                const I = taskListIcon(tl.name, false);
+                                return (
+                                  <button key={tl.id} type="button" role="menuitem"
+                                    onClick={() => { setShowListPicker(false); setCreateTaskListId(tl.id); setShowCreateTask(true); }}
+                                    className="flex h-[38px] w-full items-center gap-[10px] px-[12px] text-left text-[14px] text-[var(--dash-text)] hover:bg-[var(--dash-table-head)]">
+                                    <I className="h-[15px] w-[15px] shrink-0 text-[var(--dash-icon)]" strokeWidth={1.75} />
+                                    <span className="truncate">{tl.name}</span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        )}
+                      </div>
                     )}
                   </div>
-                  {canAddTask && (
-                    <button type="button" onClick={() => setShowCreateTask(true)}
-                      className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                      style={{ backgroundColor: 'var(--accent-primary)' }}>
-                      <Plus className="h-4 w-4" /> Add Task
-                    </button>
-                  )}
                 </div>
 
-                {/* Expiry deep-link explanation banner (req. #10) */}
+                {/* Context notes (expiry deep-link, single-list scope, ordering) */}
                 {showExpiryBanner && (
-                  <div className="flex items-start justify-between gap-3 border-b px-4 py-2"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--accent-soft)' }}>
-                    <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      Showing expired files/documents across this workspace. Task Due Date and Document Expiry Date are separate.
-                    </p>
-                    <button type="button" onClick={() => setShowExpiryBanner(false)}
-                      className="shrink-0" style={{ color: 'var(--text-muted)' }} aria-label="Dismiss">
-                      <X className="h-3.5 w-3.5" />
-                    </button>
+                  <div className={NOTE}>
+                    <p>Showing expired files/documents across this workspace. Task due dates and document expiry dates are separate.</p>
+                    <button type="button" onClick={() => setShowExpiryBanner(false)} className="shrink-0 text-[var(--dash-icon)]" aria-label="Dismiss"><X className="h-[15px] w-[15px]" /></button>
                   </div>
                 )}
-
-                {/* Task-list breakdown chips (req. #8) — All Lists mode + an expiry filter active */}
-                {selectedListId === ALL_LISTS_ID && expiryFilter !== 'all' && expiryListBreakdown.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 border-b px-4 py-2"
-                    style={{ borderColor: 'var(--border-subtle)' }}>
-                    <span className="text-[11px] font-medium" style={{ color: 'var(--text-muted)' }}>Breakdown:</span>
-                    <button type="button" onClick={() => setExpiryListScope(null)}
-                      className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
-                      style={{
-                        backgroundColor: !expiryListScope ? 'var(--accent-primary)' : 'var(--bg-subtle)',
-                        color: !expiryListScope ? 'white' : 'var(--text-secondary)',
-                      }}>
-                      All {expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing expiry'}: {expiryListBreakdown.reduce((s, l) => s + l.count, 0)}
-                    </button>
-                    {expiryListBreakdown.map((l) => (
-                      <button key={l.id} type="button" onClick={() => setExpiryListScope(l.id)}
-                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
-                        style={{
-                          backgroundColor: expiryListScope === l.id ? 'var(--accent-primary)' : 'var(--bg-subtle)',
-                          color: expiryListScope === l.id ? 'white' : 'var(--text-secondary)',
-                        }}>
-                        {l.name}: {l.count}
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Single-list scope note while an expiry filter is active (req. #6) — explains why
-                    the count here differs from the workspace-wide total, with a one-click escape hatch.
-                    Counts FILES (filteredExpiryFiles), not task rows — matches Workspace Status exactly. */}
                 {selectedListId !== ALL_LISTS_ID && expiryFilter !== 'all' && filteredExpiryFiles.length > 0 && (() => {
                   const wsTotal = expiryFilter === 'expired' ? (workspace.metrics?.expiredFiles ?? 0)
                     : expiryFilter === 'expiring_soon' ? (workspace.metrics?.expiringFiles ?? 0)
                     : null;
                   const label = expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing-expiry';
                   return (
-                    <div className="flex items-center justify-between gap-3 border-b px-4 py-2"
-                      style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
-                      <p className="text-xs" style={{ color: 'var(--text-secondary)' }}>
+                    <div className={NOTE}>
+                      <p>
                         Showing {filteredExpiryFiles.length} {label} file{filteredExpiryFiles.length !== 1 ? 's' : ''} in {selectedList?.name ?? 'this list'}.
                         {wsTotal !== null && ` ${wsTotal} ${label} file${wsTotal !== 1 ? 's' : ''} exist across this workspace.`}
                       </p>
-                      <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)}
-                        className="shrink-0 text-xs font-medium" style={{ color: 'var(--accent-primary)' }}>
-                        View All →
-                      </button>
+                      <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)} className="shrink-0 font-medium text-[var(--dash-red-text)] hover:underline">View all lists</button>
                     </div>
                   );
                 })()}
-
-                {/* Quick filters + search */}
-                <div className="flex items-center gap-2 flex-wrap border-b px-4 py-2"
-                  style={{ borderColor: 'var(--border-subtle)' }}>
-                  {([
-                    { key: 'all',             label: 'All',              show: true },
-                    { key: 'mine',            label: 'My Tasks',         show: true },
-                    { key: 'pending_approval',label: 'Pending Approval', show: canManageWs },
-                    { key: 'unassigned',      label: 'Unassigned',       show: true },
-                    { key: 'overdue',         label: 'Overdue',          show: true },
-                    { key: 'waiting_review',  label: 'In Review',        show: true },
-                    { key: 'returned',        label: 'Returned',         show: true },
-                    { key: 'reference',       label: 'Reference Only',   show: true },
-                    { key: 'completed',       label: 'Completed',        show: true },
-                  ] as Array<{ key: TaskFilter; label: string; show: boolean }>).filter((f) => f.show).map((f) => {
-                    const count = filterCount(f.key);
-                    const active = taskFilter === f.key;
-                    return (
-                      <button key={f.key} type="button" onClick={() => setTaskFilter(f.key)}
-                        className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium transition-colors"
-                        style={{ backgroundColor: active ? 'var(--accent-primary)' : 'var(--bg-subtle)', color: active ? 'white' : 'var(--text-secondary)' }}>
-                        {f.label}
-                        {count > 0 && <span className="opacity-70">({count})</span>}
-                      </button>
-                    );
-                  })}
-                  <div className="ml-auto flex items-center gap-2">
-                    {/* Expiry dropdown — independent filter dimension, keeps existing status pills uncrowded */}
-                    <select
-                      value={expiryFilter}
-                      onChange={(e) => {
-                        const v = e.target.value as ExpiryFilter;
-                        setExpiryFilter(v);
-                        if (v === 'all') setShowExpiryBanner(false);
-                      }}
-                      className="rounded-lg border px-2 py-1 text-[11px] outline-none cursor-pointer"
-                      style={{
-                        borderColor: expiryFilter !== 'all' ? 'var(--state-error)' : 'var(--border-default)',
-                        backgroundColor: expiryFilter !== 'all' ? 'var(--state-error-soft)' : 'var(--bg-subtle)',
-                        color: expiryFilter !== 'all' ? 'var(--state-error)' : 'var(--text-secondary)',
-                      }}
-                      title="Filter by file expiry status"
-                    >
-                      <option value="all">Expiry: All</option>
-                      {/* File counts (req. #10) — sourced from workspace.metrics, the same
-                          file-granular count Workspace Status shows, not a task-row count */}
-                      <option value="expired">Expired ({workspace.metrics?.expiredFiles ?? 0})</option>
-                      <option value="expiring_soon">Expiring Soon ({workspace.metrics?.expiringFiles ?? 0})</option>
-                      <option value="missing">Missing Expiry Date ({expiryFilterCount('missing')})</option>
-                    </select>
-                    {/* Sort dropdown */}
-                    <select
-                      value={taskSort}
-                      onChange={(e) => setTaskSort(e.target.value as TaskSort)}
-                      className="rounded-lg border px-2 py-1 text-[11px] outline-none cursor-pointer"
-                      style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}
-                      title="Sort tasks"
-                    >
-                      <option value="manual">Manual order</option>
-                      <option value="newest-created">Newest first</option>
-                      <option value="oldest-created">Oldest first</option>
-                      <option value="recently-updated">Recently updated</option>
-                      <option value="oldest-updated">Least recently updated</option>
-                      <option value="expiry-urgency">Expiry urgency</option>
-                    </select>
-                    {/* Search */}
-                    <div className="flex items-center gap-1.5 rounded-lg border px-2.5 py-1"
-                      style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}>
-                      <Search className="h-3 w-3 flex-shrink-0" style={{ color: 'var(--text-muted)' }} />
-                      <input type="text" placeholder="Search tasks…" value={taskSearch}
-                        onChange={(e) => setTaskSearch(e.target.value)}
-                        className="w-28 bg-transparent text-[11px] outline-none"
-                        style={{ color: 'var(--text-primary)' }} />
-                      {taskSearch && (
-                        <button type="button" onClick={() => setTaskSearch('')} style={{ color: 'var(--text-muted)' }}>
-                          <X className="h-3 w-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Reorder saving indicator */}
                 {taskReorderSaving && (
-                  <div className="flex items-center gap-1.5 border-b px-4 py-1.5"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
-                    <Loader2 className="h-3 w-3 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                    <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>Saving order…</span>
-                  </div>
+                  <div className={NOTE}><p className="flex items-center gap-[8px]"><Loader2 className="h-[14px] w-[14px] animate-spin" />Saving order…</p></div>
                 )}
 
-                {/* Reorder hint — shown to collaborators when not in manual-all mode (never in expiry-review/file-row mode) */}
-                {canCollaborate && !isReorderEnabled && expiryFilter === 'all' && tasks.length > 1 && (
-                  <div className="flex items-center gap-2 border-b px-4 py-1.5"
-                    style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-subtle)' }}>
-                    <span className="text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                      Manual ordering is available in <strong>All tasks</strong> with <strong>Manual order</strong> selected and no active search or filter.
-                    </span>
+                {/* Table card */}
+                <div className="min-w-0 overflow-hidden rounded-[14px] border border-[var(--dash-border)] bg-white">
+                  {/* Status filters + expiry filter */}
+                  <div className="flex items-stretch gap-[12px] border-b border-[var(--dash-row-border)] pl-[20px] pr-[14px]">
+                    <div role="tablist" aria-label="Task filters" className={`flex min-w-0 flex-1 items-stretch ${compactTable ? 'flex-nowrap gap-x-[10px] overflow-x-auto [scrollbar-width:none]' : 'flex-wrap gap-x-[12px] 2xl:gap-x-[22px]'}`}>
+                      {(() => { const defs = ([
+                        { key: 'all',              label: 'All',              show: true },
+                        { key: 'mine',             label: 'My tasks',         show: true },
+                        { key: 'pending_approval', label: 'Pending approval', show: canManageWs },
+                        { key: 'unassigned',       label: 'Unassigned',       show: true },
+                        { key: 'overdue',          label: 'Overdue',          show: true },
+                        { key: 'waiting_review',   label: 'In review',        show: true },
+                        { key: 'returned',         label: 'Returned',         show: true },
+                        { key: 'reference',        label: 'Reference only',   show: true },
+                        { key: 'completed',        label: 'Completed',        show: true },
+                      ] as Array<{ key: TaskFilter; label: string; show: boolean }>).filter((f) => f.show);
+                      // Beside the docked panel: the reference's primary tabs + "More" (same filters, same counts).
+                      const PRIMARY: TaskFilter[] = ['all', 'mine', 'unassigned', 'waiting_review', 'overdue'];
+                      const shown = compactTable ? defs.filter((f) => PRIMARY.includes(f.key)) : defs;
+                      const more = compactTable ? defs.filter((f) => !PRIMARY.includes(f.key)) : [];
+                      const activeMore = more.find((f) => f.key === taskFilter);
+                      return <>
+                        {shown.map((f) => (
+                          <FilterTab key={f.key} label={f.label} count={filterCount(f.key)} active={taskFilter === f.key} onClick={() => setTaskFilter(f.key)} />
+                        ))}
+                        {more.length > 0 && (
+                          <label className={`relative flex h-[56px] shrink-0 cursor-pointer items-center gap-[5px] px-[3px] text-[14px] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--dash-accent)] ${activeMore ? 'font-semibold text-[var(--dash-accent)]' : 'font-medium text-[var(--dash-text-label)] hover:text-[var(--dash-text)]'}`}>
+                            {activeMore ? activeMore.label : 'More'}
+                            {activeMore && filterCount(activeMore.key) > 0 && (
+                              <span className="inline-flex h-[22px] min-w-[24px] items-center justify-center rounded-[6px] bg-[var(--dash-red-soft)] px-[6px] text-[12.5px] font-semibold tabular-nums text-[var(--dash-red-text)]">{filterCount(activeMore.key)}</span>
+                            )}
+                            <ChevronDown aria-hidden className="h-[15px] w-[15px]" />
+                            {activeMore && <span aria-hidden className="absolute inset-x-0 bottom-0 h-[3px] rounded-t-[2px] bg-[var(--dash-accent)]" />}
+                            <select aria-label="More task filters" value={activeMore ? activeMore.key : ''}
+                              onChange={(e) => { if (e.target.value) setTaskFilter(e.target.value as TaskFilter); }}
+                              className="absolute inset-0 h-full w-full cursor-pointer opacity-0">
+                              <option value="" disabled>More filters</option>
+                              {more.map((f) => <option key={f.key} value={f.key}>{f.label}{filterCount(f.key) > 0 ? ` (${filterCount(f.key)})` : ''}</option>)}
+                            </select>
+                          </label>
+                        )}
+                      </>; })()}
+                    </div>
+                    {!compactTable && (
+                    <div className="flex shrink-0 items-start pt-[9px]">
+                      {/* File counts for the selected scope — the same file-granular rows the review shows */}
+                      <SelectButton icon={CalendarDays} ariaLabel="Filter by file expiry" value={expiryFilter} iconOnly={compactTable}
+                        onChange={(v) => { const x = v as ExpiryFilter; setExpiryFilter(x); if (x === 'all') setShowExpiryBanner(false); }}
+                        options={[
+                          { value: 'all',           label: 'Expiry: All' },
+                          { value: 'expired',       label: `Expired files (${scopeExpiryCounts.expired})` },
+                          { value: 'expiring_soon', label: `Expiring soon (${scopeExpiryCounts.expiring})` },
+                          { value: 'missing',       label: `Missing expiry date (${scopeExpiryCounts.missing})` },
+                        ]} />
+                    </div>
+                    )}
                   </div>
-                )}
 
-                {/* Task table — or, while reviewing expiry, the file-row expiry-review table (req. #2).
-                    One row per FileAttachment (not per task), so the count always matches
-                    Workspace Status's file-granular "N files expired" exactly (req. #6/#10). */}
-                <div className="flex-1 overflow-y-auto">
-                  {expiryFilter !== 'all' ? (
-                    expiryFilesLoading ? (
-                      <div className="flex items-center justify-center py-16">
-                        <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                      </div>
-                    ) : expiryFilesError ? (
-                      <div className="flex flex-col items-center justify-center gap-2 py-16">
-                        <AlertCircle className="h-8 w-8" style={{ color: 'var(--state-error)' }} />
-                        <p className="text-sm" style={{ color: 'var(--state-error)' }}>{expiryFilesError}</p>
-                        <button type="button" onClick={() => void loadExpiryFiles()}
-                          className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium"
-                          style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                          <RefreshCw className="h-4 w-4" /> Retry
-                        </button>
-                      </div>
-                    ) : filteredExpiryFiles.length === 0 && selectedListId !== ALL_LISTS_ID ? (
-                      /* req. #11-equivalent for file rows — empty state with an escape hatch */
-                      <div className="flex flex-col items-center justify-center gap-2 py-16">
-                        <CheckSquare className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                          No {expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing-expiry'} files found in {selectedList?.name ?? 'this list'}.
-                        </p>
-                        <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>View all expired files across this workspace.</p>
-                        <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)}
-                          className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                          style={{ backgroundColor: 'var(--accent-primary)' }}>
-                          View All Expired Files
-                        </button>
-                      </div>
-                    ) : filteredExpiryFiles.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center gap-2 py-16">
-                        <CheckSquare className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                        <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                          No {expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing-expiry'} files found across this workspace.
-                        </p>
-                      </div>
+                  {/* File-review mode banner + task-list breakdown (counts FILES) */}
+                  {expiryFilter !== 'all' && (
+                    <div className="flex flex-wrap items-center gap-[8px] border-b border-[var(--dash-row-border)] bg-[var(--dash-table-head)] px-[20px] py-[10px] text-[13.5px]">
+                      <span className="inline-flex items-center gap-[6px] font-semibold text-[var(--dash-text)]">
+                        <FileText className="h-[15px] w-[15px] text-[var(--dash-icon)]" />File expiry review
+                      </span>
+                      <span className="text-[var(--dash-text-secondary)]">— one row per attached file</span>
+                      {selectedListId === ALL_LISTS_ID && expiryListBreakdown.length > 0 && (
+                        <span className="ml-auto flex flex-wrap items-center gap-[6px]">
+                          <button type="button" onClick={() => setExpiryListScope(null)} className={CHIP(!expiryListScope)}>
+                            All {expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing expiry'}: {expiryListBreakdown.reduce((s, l) => s + l.count, 0)}
+                          </button>
+                          {expiryListBreakdown.map((l) => (
+                            <button key={l.id} type="button" onClick={() => setExpiryListScope(l.id)} className={CHIP(expiryListScope === l.id)}>
+                              {l.name}: {l.count}
+                            </button>
+                          ))}
+                        </span>
+                      )}
+                      <button type="button" onClick={() => { setExpiryFilter('all'); setShowExpiryBanner(false); }}
+                        className={`${selectedListId === ALL_LISTS_ID && expiryListBreakdown.length > 0 ? '' : 'ml-auto'} inline-flex items-center gap-[4px] font-medium text-[var(--dash-text)] hover:text-[var(--dash-accent)]`}>
+                        <X className="h-[14px] w-[14px]" />Back to tasks
+                      </button>
+                    </div>
+                  )}
+                  {canCollaborate && !isReorderEnabled && expiryFilter === 'all' && tasks.length > 1 && taskSort === 'manual' && (taskFilter !== 'all' || taskSearch.trim() || selectedListId === ALL_LISTS_ID) && (
+                    <p className="border-b border-[var(--dash-row-border)] px-[20px] py-[7px] text-[12.5px] text-[var(--dash-text-secondary)]">
+                      Drag to reorder is available in a single list with <strong>All</strong>, <strong>Manual order</strong> and no search.
+                    </p>
+                  )}
+
+                  <div className="relative overflow-x-auto">
+                    {expiryFilter !== 'all' ? (
+                      expiryFilesLoading && !expiryFilesLoaded ? (
+                        <TableSkeleton />
+                      ) : expiryFilesError ? (
+                        <EmptyState icon={AlertCircle} title="Expiry data could not be loaded" body={expiryFilesError}>
+                          <button type="button" onClick={() => void loadExpiryFiles()} className={GHOST_BTN}><RefreshCw className="h-[15px] w-[15px]" />Retry</button>
+                        </EmptyState>
+                      ) : filteredExpiryFiles.length === 0 ? (
+                        <EmptyState icon={CheckSquare}
+                          title={`No ${expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing-expiry'} files ${selectedListId === ALL_LISTS_ID ? 'across this workspace' : `in ${selectedList?.name ?? 'this list'}`}`}
+                          body={taskSearch ? 'No file matches the current search.' : undefined}>
+                          {selectedListId !== ALL_LISTS_ID && (
+                            <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)} className={GHOST_BTN}>View all lists</button>
+                          )}
+                          {taskSearch && <button type="button" onClick={() => setTaskSearch('')} className={GHOST_BTN}>Clear search</button>}
+                        </EmptyState>
+                      ) : (
+                        <table className={`w-full border-collapse ${compactTable ? 'min-w-[560px]' : 'min-w-[960px]'}`}>
+                          <thead className="bg-[var(--dash-table-head)]">
+                            <tr className="border-b border-[var(--dash-row-border)]">
+                              {/* Beside the docked panel: the file, its task and its expiry — the panel shows the rest. */}
+                              {(compactTable
+                                ? ['File', 'Linked task', 'Expiry status', 'Expiry date', 'Days left / overdue']
+                                : ['File', 'Linked task', 'Task list', 'Expiry status', 'Expiry date', 'Days left / overdue', 'Uploaded by', 'Created']).map((h, i) => (
+                                <th key={h} scope="col" className={`${TH} ${i === 0 ? 'pl-[20px]' : ''}`}>{h}</th>
+                              ))}
+                              <th scope="col" className={`${TH} ${STICKY_HEAD}`}><span className="sr-only">Actions</span></th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {filteredExpiryFiles.map((f) => {
+                              const accent = f.status === 'EXPIRED' ? 'var(--dash-red-dot)' : f.status === 'EXPIRING_SOON' ? 'var(--dash-amber-dot)' : f.status === 'MISSING_EXPIRY_DATE' ? 'var(--chart-todo)' : undefined;
+                              const fileName = f.displayName ?? f.originalFileName;
+                              return (
+                                <tr key={f.id} aria-selected={selectedTaskId && highlightedFileId === f.id ? true : undefined}
+                                  className={`group border-t border-[var(--dash-row-border)] first:border-t-0 ${selectedTaskId && highlightedFileId === f.id ? 'bg-[var(--task-selected-bg)]' : 'hover:bg-[var(--dash-table-head)]'}`}>
+                                  <td className={`${TD} max-w-[240px] pl-[20px] text-[14.5px] font-medium`} style={accent ? { boxShadow: `inset 3px 0 0 ${accent}` } : undefined}>
+                                    <span className="line-clamp-1" title={fileName}>{fileName}</span>
+                                  </td>
+                                  <td className={`${TD} max-w-[200px] text-[14px]`}>
+                                    {f.task ? (
+                                      <button type="button" onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }}
+                                        className="line-clamp-1 text-left text-[var(--dash-text)] hover:text-[var(--dash-accent)] hover:underline" title={f.task.title}>
+                                        {f.task.title}
+                                      </button>
+                                    ) : <span className="text-[var(--dash-text-secondary)]">—</span>}
+                                  </td>
+                                  {!compactTable && <td className={`${TD} text-[14px] text-[var(--dash-text-label)]`}>{f.task?.taskList?.name ?? '—'}</td>}
+                                  <td className={TD}><ExpiryIndicator status={f.status} /></td>
+                                  <td className={`${TD} whitespace-nowrap text-[14px]`}>{formatDate(f.expiryDate)}</td>
+                                  <td className={TD}><DaysLeft status={f.status} daysLeft={f.daysLeft} /></td>
+                                  {!compactTable && <>
+                                  <td className={`${TD} text-[14px] text-[var(--dash-text-label)]`}>{f.uploadedBy?.fullName ?? '—'}</td>
+                                  <td className={`${TD} whitespace-nowrap text-[14px] text-[var(--dash-text-label)]`}>{formatDate(f.createdAt)}</td>
+                                  </>}
+                                  <td className={`${TD} ${STICKY_CELL} pr-[14px] text-right`}>
+                                    <div className="flex items-center justify-end gap-[2px]">
+                                      {f.task && (
+                                        <button type="button" title="View linked task" aria-label={`View task for ${fileName}`}
+                                          onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }} className={ICON_BTN}><Eye className="h-[16px] w-[16px]" /></button>
+                                      )}
+                                      <button type="button" title="Download file" aria-label={`Download ${fileName}`} onClick={() => downloadExpiryFile(f.id, fileName)} className={ICON_BTN}>
+                                        <Download className="h-[16px] w-[16px]" />
+                                      </button>
+                                      {f.task && (
+                                        <>
+                                          <button type="button" title="Renew / Set expiry date" aria-label={`Renew ${fileName}`}
+                                            onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }} className={ICON_BTN}><RefreshCw className="h-[16px] w-[16px]" /></button>
+                                          <button type="button" title="Create renewal task" aria-label={`Create renewal task for ${fileName}`}
+                                            onClick={() => { setCreateTaskListId(f.task?.taskList?.id ?? null); setCreateTaskInitialTitle(`Renew: ${fileName}`); setShowCreateTask(true); }} className={ICON_BTN}><Plus className="h-[16px] w-[16px]" /></button>
+                                        </>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      )
+                    ) : tasksLoadedFor !== selectedListId && !tasksError ? (
+                      <TableSkeleton />
+                    ) : tasksError ? (
+                      <EmptyState icon={AlertCircle} title="Tasks could not be loaded" body={tasksError}>
+                        <button type="button" onClick={() => void loadTasks()} className={GHOST_BTN}><RefreshCw className="h-[15px] w-[15px]" />Retry</button>
+                      </EmptyState>
+                    ) : tasks.length === 0 ? (
+                      <EmptyState icon={ListChecks} title="No tasks yet" body={selectedListId === ALL_LISTS_ID ? 'None of the task lists in this workspace has tasks yet.' : 'This task list does not have any tasks yet.'}>
+                        {canAddTask && selectedListId !== ALL_LISTS_ID && (
+                          <button type="button" onClick={() => { setCreateTaskListId(null); setShowCreateTask(true); }} className={RED_BTN}><Plus className="h-[17px] w-[17px]" />Add task</button>
+                        )}
+                      </EmptyState>
+                    ) : filteredTasks.length === 0 ? (
+                      <EmptyState icon={Search} title="No matching tasks"
+                        body={taskSearch ? 'No task matches the current search and filter.' : taskFilter === 'mine' ? 'No tasks are assigned to you here.' : 'No task matches the current filter.'}>
+                        <button type="button" onClick={() => { setTaskSearch(''); setTaskFilter('all'); }} className={GHOST_BTN}><X className="h-[15px] w-[15px]" />Clear search and filters</button>
+                      </EmptyState>
                     ) : (
-                      <table className="w-full border-collapse">
-                        <thead>
-                          <tr style={{ borderBottom: '1px solid var(--border-default)' }}>
-                            {['File', 'Linked Task', 'Task List', 'Expiry Status', 'Expiry Date', 'Days Left / Overdue', 'Uploaded By', 'Created', ''].map((h) => (
-                              <th key={h} className="px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide"
-                                style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-subtle)' }}>
-                                {h}
-                              </th>
+                      <table className={`w-full border-collapse ${compactTable ? 'min-w-[540px] [&_td:not(:first-child)]:px-[5px] [&_th:not(:first-child)]:px-[5px]' : 'min-w-[1020px]'}`}>
+                        <thead className="bg-[var(--dash-table-head)]">
+                          <tr className="border-b border-[var(--dash-row-border)]">
+                            {compactTable
+                              ? <th scope="col" className={`${TH} pl-[16px]`}>Title</th>
+                              : <><th scope="col" className="w-[34px] pl-[10px]"><span className="sr-only">Reorder</span></th>
+                                <th scope="col" className={`${TH} pl-[6px]`}>Title</th></>}
+                            {selectedListId === ALL_LISTS_ID && !compactTable && <th scope="col" className={TH}>Task list</th>}
+                            {(compactTable
+                              ? ['Status', 'Priority', 'Assignee', 'Due date']
+                              : ['Status', 'Priority', 'Assignee', 'Due date', 'Expiry status', 'Expiry date', 'Days left / overdue', 'Created', 'Updated']).map((h) => (
+                              <th key={h} scope="col" className={TH}>{h}</th>
                             ))}
+                            {compactTable
+                              ? <th scope="col" className="w-[28px]"><span className="sr-only">Open</span></th>
+                              : <th scope="col" className={`${TH} ${STICKY_HEAD}`}><span className="sr-only">Actions</span></th>}
                           </tr>
                         </thead>
                         <tbody>
-                          {filteredExpiryFiles.map((f) => {
-                            const highlightColor =
-                              f.status === 'EXPIRED' ? { borderLeft: '3px solid var(--state-error)', backgroundColor: 'var(--state-error-soft)' } :
-                              f.status === 'EXPIRING_SOON' ? { borderLeft: '3px solid var(--state-warning)', backgroundColor: 'var(--state-warning-soft)' } :
-                              f.status === 'MISSING_EXPIRY_DATE' ? { borderLeft: '3px solid var(--border-strong)', backgroundColor: 'var(--bg-muted)' } :
-                              undefined;
-                            const fileName = f.displayName ?? f.originalFileName;
-                            const taskLink = f.task ? `/workspaces/${workspaceId}?task=${f.task.id}` : null;
+                          {filteredTasks.map((task, taskIdx) => {
+                            // Menus near the bottom of a long table open upwards so they are never clipped.
+                            const openUp = filteredTasks.length > 4 && taskIdx >= filteredTasks.length - 3;
+                            const isOverdue = !task.isReference && task.dueDate && new Date(task.dueDate) < new Date() && task.status !== 'COMPLETED' && task.status !== 'CANCELLED';
                             return (
-                              <tr key={f.id} style={{ borderBottom: '1px solid var(--border-subtle)', ...highlightColor }}>
-                                <td className="px-4 py-3 text-sm font-medium" style={{ color: 'var(--text-primary)', maxWidth: '220px' }}>
-                                  <span className="line-clamp-1" title={fileName}>{fileName}</span>
-                                </td>
-                                <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-secondary)', maxWidth: '180px' }}>
-                                  {f.task ? (
-                                    <button type="button"
-                                      onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }}
-                                      className="line-clamp-1 text-left hover:underline" style={{ color: 'var(--accent-primary)' }} title={f.task.title}>
-                                      {f.task.title}
-                                    </button>
-                                  ) : <span style={{ color: 'var(--text-disabled)' }}>—</span>}
-                                </td>
-                                <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-                                  {f.task?.taskList?.name ?? '—'}
-                                </td>
-                                <td className="px-4 py-3 text-xs"><ExpiryBadge status={f.status} size="xs" /></td>
-                                <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>{formatDate(f.expiryDate)}</td>
-                                <td className="px-4 py-3 text-xs"
-                                  style={{ color: f.status === 'EXPIRED' ? 'var(--state-error)' : f.status === 'EXPIRING_SOON' ? 'var(--state-warning)' : 'var(--text-muted)' }}>
-                                  {formatDaysLeft(f.daysLeft)}
-                                </td>
-                                <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>{f.uploadedBy?.fullName ?? '—'}</td>
-                                <td className="px-4 py-3 text-xs hidden lg:table-cell" style={{ color: 'var(--text-muted)' }}>
-                                  {formatDate(f.createdAt)}
-                                </td>
-                                <td className="px-2 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                                  <div className="flex items-center justify-end gap-1">
-                                    {taskLink && (
-                                      <button type="button" title="View linked task"
-                                        onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }}
-                                        className="rounded p-1" style={{ color: 'var(--text-muted)' }}>
-                                        <Eye className="h-3.5 w-3.5" />
-                                      </button>
+                              <tr key={task.id}
+                                aria-selected={selectedTaskId === task.id ? true : undefined}
+                                className={`group cursor-pointer border-t border-[var(--dash-row-border)] transition-colors first:border-t-0 ${selectedTaskId === task.id ? 'bg-[var(--task-selected-bg)]' : 'hover:bg-[var(--dash-table-head)]'}`}
+                                draggable={isReorderEnabled}
+                                style={{
+                                  opacity: dragTaskId === task.id ? 0.4 : 1,
+                                  outline: dragOverIndex === taskIdx && dragTaskId !== task.id ? '2px solid var(--dash-accent)' : 'none',
+                                  outlineOffset: '-1px',
+                                }}
+                                onClick={() => { if (dragTaskId) return; setHighlightedFileId(null); setSelectedTaskId(task.id); }}
+                                onDragStart={isReorderEnabled ? (e) => handleDragStart(e, task.id) : undefined}
+                                onDragOver={isReorderEnabled ? (e) => handleDragOver(e, taskIdx) : undefined}
+                                onDrop={isReorderEnabled ? () => handleDrop(taskIdx) : undefined}
+                                onDragEnd={isReorderEnabled ? handleDragEnd : undefined}>
+                                {!compactTable && <td className="w-[34px] pl-[10px] text-center" onMouseDown={(e) => e.stopPropagation()} onClick={(e) => e.stopPropagation()}
+                                  style={selectedTaskId === task.id ? { boxShadow: 'inset 3px 0 0 var(--dash-accent)' } : undefined}>
+                                  {isReorderEnabled && (
+                                    <span className="inline-flex cursor-grab text-[var(--dash-gray-dot)] hover:text-[var(--dash-icon)]" title="Drag to reorder" aria-label="Drag to reorder">
+                                      <GripVertical className="h-[17px] w-[17px]" strokeWidth={1.75} />
+                                    </span>
+                                  )}
+                                </td>}
+                                <td className={`${TD} ${compactTable ? 'min-w-[120px] max-w-[240px] pl-[16px]' : 'min-w-[170px] max-w-[300px] pl-[6px]'}`}
+                                  style={compactTable && selectedTaskId === task.id ? { boxShadow: 'inset 3px 0 0 var(--dash-accent)' } : undefined}>
+                                  <div className="flex min-w-0 items-center gap-[7px]">
+                                    <span className="line-clamp-1 text-[15px] font-medium text-[var(--dash-text)]" title={task.title}>{task.title}</span>
+                                    {task.isReference && <span className={TAG} style={{ backgroundColor: 'var(--dash-gray-soft)', color: 'var(--dash-gray-text)' }}>Reference</span>}
+                                    {task.approvalStatus === 'PENDING' && <span className={TAG} title="Pending approval" style={{ backgroundColor: 'var(--dash-amber-soft)', color: 'var(--dash-amber-text)' }}>Pending approval</span>}
+                                    {task.approvalStatus === 'RETURNED' && <span className={TAG} title="Returned for correction" style={{ backgroundColor: 'var(--dash-amber-soft)', color: 'var(--dash-amber-text)' }}>Returned</span>}
+                                    {task.approvalStatus === 'REJECTED' && <span className={TAG} title="Task request rejected" style={{ backgroundColor: 'var(--dash-red-soft)', color: 'var(--dash-red-text)' }}>Rejected</span>}
+                                    {task.recurrenceInterval && task.recurrenceInterval !== 'NONE' && (
+                                      <span className="shrink-0 text-[12px] text-[var(--dash-text-secondary)]" title={`Recurring: ${task.recurrenceInterval}`}>↻</span>
                                     )}
-                                    <button type="button" title="Download file"
-                                      onClick={() => downloadExpiryFile(f.id, fileName)}
-                                      className="rounded p-1" style={{ color: 'var(--text-muted)' }}>
-                                      <Download className="h-3.5 w-3.5" />
-                                    </button>
-                                    {f.task && (
-                                      <>
-                                        <button type="button" title="Renew / Set Expiry Date"
-                                          onClick={() => { setHighlightedFileId(f.id); setSelectedTaskId(f.task!.id); }}
-                                          className="rounded p-1" style={{ color: 'var(--text-muted)' }}>
-                                          <RefreshCw className="h-3.5 w-3.5" />
-                                        </button>
-                                        <button type="button" title="Create Renewal Task"
-                                          onClick={() => { setCreateTaskInitialTitle(`Renew: ${fileName}`); setShowCreateTask(true); }}
-                                          className="rounded p-1" style={{ color: 'var(--text-muted)' }}>
-                                          <Plus className="h-3.5 w-3.5" />
-                                        </button>
-                                      </>
+                                    {(task._count.comments > 0 || task._count.subtasks > 0) && (
+                                      <span className="inline-flex shrink-0 items-center gap-[8px] text-[12px] text-[var(--dash-text-secondary)]">
+                                        {task._count.comments > 0 && (
+                                          <span className="inline-flex items-center gap-[3px]" title={`${task._count.comments} comment${task._count.comments !== 1 ? 's' : ''}`}>
+                                            <MessageSquare className="h-[13px] w-[13px]" />{task._count.comments}
+                                          </span>
+                                        )}
+                                        {task._count.subtasks > 0 && (
+                                          <span className="inline-flex items-center gap-[3px]" title={`${task._count.subtasks} subtask${task._count.subtasks !== 1 ? 's' : ''}`}>
+                                            <GitBranch className="h-[13px] w-[13px]" />{task._count.subtasks}
+                                          </span>
+                                        )}
+                                      </span>
                                     )}
                                   </div>
                                 </td>
+                                {selectedListId === ALL_LISTS_ID && !compactTable && (
+                                  <td className={`${TD} text-[14px] text-[var(--dash-text-label)]`}>
+                                    <span className="block max-w-[150px] truncate" title={task.taskList.name}>{task.taskList.name}</span>
+                                  </td>
+                                )}
+                                <td className={TD}><TaskStatusPill status={task.status} /></td>
+                                <td className={TD}>
+                                  {task.isReference ? <span className="text-[14px] text-[var(--dash-text-secondary)]">Reference</span> : <PriorityBars priority={task.priority} />}
+                                </td>
+
+                                {/* Assignee — interactive for canAssignTasks (unchanged rules), read-only otherwise */}
+                                <td className={`${TD} text-[14px]`} onClick={(e) => e.stopPropagation()}>
+                                  {canAssignTasks && task.status !== 'COMPLETED' && task.status !== 'CANCELLED' ? (
+                                    <div className="relative" ref={openAssigneeDropdownId === task.id ? assigneeDropdownRef : null}>
+                                      {assigneeUpdating.has(task.id) ? (
+                                        <Loader2 className="h-[16px] w-[16px] animate-spin text-[var(--dash-icon)]" />
+                                      ) : task.approvalStatus === 'PENDING' ? (
+                                        <div className="flex cursor-not-allowed items-center gap-[8px] opacity-60" title="Assignment can be changed after task approval.">
+                                          {task.assignee ? <><Avatar name={task.assignee.fullName} /><span className="max-w-[110px] truncate">{task.assignee.fullName}</span></> : <span className="text-[var(--dash-text-secondary)]">Unassigned</span>}
+                                        </div>
+                                      ) : (
+                                        <button type="button"
+                                          onClick={() => {
+                                            if (openAssigneeDropdownId === task.id) { setOpenAssigneeDropdownId(null); setAssigneeSearch(''); }
+                                            else { setOpenAssigneeDropdownId(task.id); setAssigneeSearch(''); void loadEligibleUsers(); }
+                                          }}
+                                          className="-mx-[4px] flex items-center gap-[8px] rounded-[7px] px-[4px] py-[2px] transition-colors hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--dash-accent)]"
+                                          aria-haspopup="listbox" aria-expanded={openAssigneeDropdownId === task.id}
+                                          aria-label={task.assignee ? `Assigned to ${task.assignee.fullName} — click to change` : 'Unassigned — click to assign'}>
+                                          {task.assignee ? (
+                                            <><Avatar name={task.assignee.fullName} /><span className="max-w-[110px] truncate text-[var(--dash-text)]">{task.assignee.fullName}</span></>
+                                          ) : (
+                                            <span className="inline-flex items-center gap-[6px] text-[var(--dash-text-secondary)]">
+                                              <span aria-hidden className="flex h-[26px] w-[26px] items-center justify-center rounded-full border border-dashed border-[var(--dash-gray-dot)]"><Plus className="h-[13px] w-[13px]" /></span>Unassigned
+                                            </span>
+                                          )}
+                                        </button>
+                                      )}
+                                      {openAssigneeDropdownId === task.id && (
+                                        <div className={`absolute left-0 z-30 w-[240px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white shadow-[0_8px_24px_rgba(16,24,40,0.12)] ${openUp ? 'bottom-full mb-[4px]' : 'top-full mt-[4px]'}`}
+                                          role="listbox" aria-label="Select assignee">
+                                          <div className="border-b border-[var(--dash-row-border)] p-[8px]">
+                                            <label className="flex h-[34px] items-center gap-[8px] rounded-[7px] border border-[var(--dash-border)] px-[8px]">
+                                              <Search className="h-[14px] w-[14px] shrink-0 text-[var(--dash-icon)]" />
+                                              <input type="text" placeholder="Search eligible users" value={assigneeSearch} onChange={(e) => setAssigneeSearch(e.target.value)}
+                                                className="min-w-0 flex-1 bg-transparent text-[13.5px] outline-none" autoFocus aria-label="Search eligible users" />
+                                            </label>
+                                          </div>
+                                          <div className="max-h-48 overflow-y-auto py-[4px]">
+                                            {eligibleUsersLoading ? (
+                                              <div className="flex justify-center py-[14px]"><Loader2 className="h-4 w-4 animate-spin text-[var(--dash-icon)]" /></div>
+                                            ) : eligibleUsersError ? (
+                                              <div className="px-[12px] py-[8px] text-[13px] text-[var(--dash-red-text)]">
+                                                {eligibleUsersError}
+                                                <button type="button" onClick={() => { setEligibleUsersError(''); void loadEligibleUsers(); }} className="ml-2 underline">Retry</button>
+                                              </div>
+                                            ) : (() => {
+                                              const list = eligibleUsers.filter((u) => !assigneeSearch.trim() || u.fullName.toLowerCase().includes(assigneeSearch.toLowerCase()) || u.email.toLowerCase().includes(assigneeSearch.toLowerCase()));
+                                              if (list.length === 0) return <div className="px-[12px] py-[8px] text-[13px] text-[var(--dash-text-secondary)]">No eligible users found.</div>;
+                                              return list.map((u) => (
+                                                <button key={u.id} type="button" onClick={() => void handleInlineAssign(task.id, u.id)} disabled={u.id === task.assigneeId}
+                                                  role="option" aria-selected={u.id === task.assigneeId}
+                                                  className="flex w-full items-center gap-[8px] px-[12px] py-[7px] text-left text-[13.5px] text-[var(--dash-text)] hover:bg-[var(--dash-table-head)] disabled:cursor-default disabled:opacity-60">
+                                                  <Avatar name={u.fullName || u.email} size={24} />
+                                                  <span className="flex-1 truncate">{u.fullName || u.email || 'Unknown user'}</span>
+                                                  {u.id === task.assigneeId && <Check className="h-[14px] w-[14px] text-[var(--dash-accent)]" />}
+                                                </button>
+                                              ));
+                                            })()}
+                                          </div>
+                                          {task.assigneeId && (
+                                            <div className="border-t border-[var(--dash-row-border)] py-[4px]">
+                                              <button type="button" onClick={() => void handleInlineAssign(task.id, null)}
+                                                className="flex w-full items-center gap-[8px] px-[12px] py-[7px] text-left text-[13.5px] text-[var(--dash-amber-text)] hover:bg-[var(--dash-amber-soft)]">
+                                                <UserCircle className="h-[15px] w-[15px] shrink-0" />Unassign
+                                              </button>
+                                            </div>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  ) : task.assignee ? (
+                                    <div className="flex items-center gap-[8px]"><Avatar name={task.assignee.fullName} /><span className="max-w-[110px] truncate text-[var(--dash-text)]">{task.assignee.fullName}</span></div>
+                                  ) : <span className="text-[var(--dash-text-secondary)]">Unassigned</span>}
+                                </td>
+
+                                <td className={`${TD} whitespace-nowrap text-[14px]`}>
+                                  <span className="inline-flex items-center gap-[5px]" style={{ color: isOverdue ? 'var(--dash-red-text)' : task.dueDate ? 'var(--dash-text)' : 'var(--dash-text-secondary)' }}>
+                                    {isOverdue && <Clock className="h-[14px] w-[14px] shrink-0" />}{formatDate(task.dueDate)}
+                                  </span>
+                                </td>
+                                {compactTable ? (
+                                  <td className="w-[28px] pr-[8px] text-right text-[var(--dash-accent)]">
+                                    {selectedTaskId === task.id && <ChevronRight aria-hidden className="ml-auto h-[18px] w-[18px]" />}
+                                  </td>
+                                ) : <>
+                                <td className={TD}><ExpiryIndicator status={task.fileExpiry?.status} /></td>
+                                <td className={`${TD} whitespace-nowrap text-[14px]`}>{formatDate(task.fileExpiry?.expiryDate ?? null)}</td>
+                                <td className={TD}><DaysLeft status={task.fileExpiry?.status} daysLeft={task.fileExpiry?.daysLeft} /></td>
+                                <td className={`${TD} whitespace-nowrap text-[14px] text-[var(--dash-text-label)]`}>
+                                  {task.createdAt ? <span title={formatKuwaitTooltip(task.createdAt)}>{formatKuwaitDate(task.createdAt)}</span> : '—'}
+                                </td>
+                                <td className={`${TD} whitespace-nowrap`}>
+                                  {task.updatedAt ? (
+                                    <div className="flex flex-col leading-[18px]" title={relativeTime(task.updatedAt)}>
+                                      <span className="text-[14px] text-[var(--dash-text)]">{formatKuwaitDate(task.updatedAt)}</span>
+                                      <span className="text-[12.5px] text-[var(--dash-text-secondary)]">{formatKuwaitTime(task.updatedAt)}</span>
+                                    </div>
+                                  ) : '—'}
+                                </td>
+
+                                <td className={`${TD} ${STICKY_CELL} pr-[14px] text-right`} style={openMenuId === task.id ? { zIndex: 20 } : undefined} onClick={(e) => e.stopPropagation()}>
+                                  <div className="relative inline-block" ref={openMenuId === task.id ? menuRef : null}>
+                                    <button type="button" onClick={() => setOpenMenuId((prev) => prev === task.id ? null : task.id)}
+                                      aria-label={`Actions for ${task.title}`} aria-haspopup="menu" aria-expanded={openMenuId === task.id} className={ICON_BTN}>
+                                      <MoreHorizontal className="h-[18px] w-[18px]" />
+                                    </button>
+                                    {openMenuId === task.id && (
+                                      <div role="menu" className={`absolute right-0 z-30 min-w-[200px] overflow-hidden rounded-[10px] border border-[var(--dash-border)] bg-white py-[6px] text-left shadow-[0_8px_24px_rgba(16,24,40,0.12)] ${openUp ? 'bottom-full mb-[4px]' : 'top-full mt-[4px]'}`}>
+                                        {(() => {
+                                          const taskIdx2 = tasks.findIndex((t) => t.id === task.id);
+                                          const isFirst  = taskIdx2 === 0;
+                                          const isLast   = taskIdx2 === tasks.length - 1;
+                                          return [
+                                            { icon: Eye,          label: 'Open task',    action: () => { setHighlightedFileId(null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false },
+                                            { icon: ClipboardCopy,label: 'Copy link',    action: () => copyTaskLink(task.id), del: false },
+                                            { icon: Copy,         label: 'Duplicate',    action: () => void handleDuplicate(task.id), del: false },
+                                            ...(task.fileExpiry ? [{ icon: RefreshCw, label: 'Renew / Upload Revision', action: () => { setHighlightedFileId(task.fileExpiry?.attachmentId ?? null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false }] : []),
+                                            ...(task.fileExpiry ? [{ icon: Pencil,    label: 'Set Expiry Date',         action: () => { setHighlightedFileId(task.fileExpiry?.attachmentId ?? null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false }] : []),
+                                            ...(task.fileExpiry ? [{ icon: Plus,      label: 'Create Renewal Task',     action: () => { setCreateTaskListId(task.taskList.id); setCreateTaskInitialTitle(`Renew: ${task.fileExpiry?.fileName ?? task.title}`); setShowCreateTask(true); setOpenMenuId(null); }, del: false }] : []),
+                                            ...(isReorderEnabled && !isFirst  ? [{ icon: ChevronsUp,  label: 'Move to top',    action: () => { setOpenMenuId(null); moveTaskToTop(task.id); },    del: false }] : []),
+                                            ...(isReorderEnabled && !isFirst  ? [{ icon: ChevronUp,   label: 'Move up',         action: () => { setOpenMenuId(null); moveTaskUp(task.id); },        del: false }] : []),
+                                            ...(isReorderEnabled && !isLast   ? [{ icon: ChevronDown, label: 'Move down',        action: () => { setOpenMenuId(null); moveTaskDown(task.id); },      del: false }] : []),
+                                            ...(isReorderEnabled && !isLast   ? [{ icon: ChevronsDown,label: 'Move to bottom',  action: () => { setOpenMenuId(null); moveTaskToBottom(task.id); }, del: false }] : []),
+                                            ...(otherLists.length > 0 ? [{ icon: Move, label: 'Move to list…', action: () => { setMoveTaskId(task.id); setMoveTargetListId(otherLists[0]?.id ?? ''); setOpenMenuId(null); }, del: false }] : []),
+                                            ...(canDeleteTask ? [{ icon: Trash2, label: 'Delete task', action: () => void handleDeleteTask(task.id), del: true }] : []),
+                                          ];
+                                        })().map(({ icon: Icon, label, action, del }) => (
+                                          <button key={label} type="button" role="menuitem" onClick={action}
+                                            className={`flex h-[36px] w-full items-center gap-[10px] whitespace-nowrap px-[12px] text-left text-[14px] ${del ? 'text-[var(--dash-red-text)] hover:bg-[var(--dash-red-soft)]' : 'text-[var(--dash-text)] hover:bg-[var(--dash-table-head)]'}`}>
+                                            <Icon className="h-[15px] w-[15px] shrink-0" strokeWidth={1.75} />{label}
+                                          </button>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                                </>}
                               </tr>
                             );
                           })}
                         </tbody>
                       </table>
-                    )
-                  ) : tasksLoading ? (
-                    <div className="flex items-center justify-center py-16">
-                      <Loader2 className="h-5 w-5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                    </div>
-                  ) : tasksError ? (
-                    <div className="flex flex-col items-center justify-center gap-2 py-16">
-                      <AlertCircle className="h-8 w-8" style={{ color: 'var(--state-error)' }} />
-                      <p className="text-sm" style={{ color: 'var(--state-error)' }}>{tasksError}</p>
-                      <button type="button" onClick={() => void loadTasks()}
-                        className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium"
-                        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--text-secondary)' }}>
-                        <RefreshCw className="h-4 w-4" /> Retry
-                      </button>
-                    </div>
-                  ) : filteredTasks.length === 0 && selectedListId !== ALL_LISTS_ID && expiryFilter !== 'all' ? (
-                    /* req. #11 — empty state specific to "0 results in this list while an expiry
-                       filter is active", with a direct escape hatch instead of a generic dead end */
-                    <div className="flex flex-col items-center justify-center gap-2 py-16">
-                      <CheckSquare className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                      <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                        No {expiryFilter === 'expired' ? 'expired' : expiryFilter === 'expiring_soon' ? 'expiring' : 'missing-expiry'} files found in {selectedList?.name ?? 'this list'}.
-                      </p>
-                      <p className="text-xs" style={{ color: 'var(--text-disabled)' }}>View all expired files across this workspace.</p>
-                      <button type="button" onClick={() => setSelectedListId(ALL_LISTS_ID)}
-                        className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                        style={{ backgroundColor: 'var(--accent-primary)' }}>
-                        View All Expired Files
-                      </button>
-                    </div>
-                  ) : filteredTasks.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center gap-2 py-16">
-                      <CheckSquare className="h-8 w-8" style={{ color: 'var(--text-disabled)' }} />
-                      <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-                        {taskSearch
-                          ? 'No tasks match your search.'
-                          : taskFilter === 'mine'
-                            ? 'No tasks are assigned to you in this list.'
-                            : taskFilter !== 'all'
-                              ? 'No tasks match the current filter.'
-                              : 'No tasks have been added to this list.'}
-                      </p>
-                      {!taskSearch && taskFilter === 'all' && canAddTask && (
-                        <button type="button" onClick={() => setShowCreateTask(true)}
-                          className="mt-1 flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-medium text-white"
-                          style={{ backgroundColor: 'var(--accent-primary)' }}>
-                          <Plus className="h-4 w-4" /> Add First Task
-                        </button>
-                      )}
-                    </div>
-                  ) : (
-                    <table className="w-full border-collapse">
-                      <thead>
-                        <tr style={{ borderBottom: '1px solid var(--border-default)' }}>
-                          {isReorderEnabled && (
-                            <th className="w-7 px-2 py-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }} />
-                          )}
-                          {[
-                            { label: 'Title',    cls: '' },
-                            ...(selectedListId === ALL_LISTS_ID ? [{ label: 'Task List', cls: '' }] : []),
-                            { label: 'Status',   cls: '' },
-                            { label: 'Priority', cls: '' },
-                            { label: 'Assignee', cls: '' },
-                            { label: 'Due Date', cls: '' },
-                            { label: 'Expiry Status',        cls: '' },
-                            { label: 'Expiry Date',          cls: ' hidden lg:table-cell' },
-                            { label: 'Days Left / Overdue',  cls: ' hidden xl:table-cell' },
-                            { label: 'Created',  cls: ' hidden lg:table-cell' },
-                            { label: 'Updated',  cls: '' },
-                            { label: '',         cls: '' },
-                          ].map(({ label, cls }) => (
-                            <th key={label}
-                              className={`px-4 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wide${cls}`}
-                              style={{ color: 'var(--text-muted)', backgroundColor: 'var(--bg-subtle)' }}>
-                              {label}
-                            </th>
-                          ))}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {filteredTasks.map((task, taskIdx) => {
-                          // Row highlighting only when an expiry filter is active (req. #7)
-                          const expiryHighlight = expiryFilter !== 'all' && task.fileExpiry
-                            ? task.fileExpiry.status === 'EXPIRED' ? { borderLeft: '3px solid var(--state-error)', backgroundColor: 'var(--state-error-soft)' } :
-                              task.fileExpiry.status === 'EXPIRING_SOON' ? { borderLeft: '3px solid var(--state-warning)', backgroundColor: 'var(--state-warning-soft)' } :
-                              task.fileExpiry.status === 'MISSING_EXPIRY_DATE' ? { borderLeft: '3px solid var(--border-strong)', backgroundColor: 'var(--bg-muted)' } :
-                              undefined
-                            : undefined;
-                          return (
-                          <tr key={task.id}
-                            className="group cursor-pointer transition-colors"
-                            draggable={isReorderEnabled}
-                            style={{
-                              borderBottom: '1px solid var(--border-subtle)',
-                              opacity: dragTaskId === task.id ? 0.4 : 1,
-                              outline: dragOverIndex === taskIdx && dragTaskId !== task.id ? '2px solid var(--accent-primary)' : 'none',
-                              outlineOffset: '-1px',
-                              ...expiryHighlight,
-                            }}
-                            onClick={(e) => { if (dragTaskId) return; setHighlightedFileId(null); setSelectedTaskId(task.id); void e; }}
-                            onMouseEnter={(e) => { if (!dragTaskId) e.currentTarget.style.backgroundColor = 'var(--bg-muted)'; }}
-                            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = expiryHighlight?.backgroundColor ?? 'transparent')}
-                            onDragStart={isReorderEnabled ? (e) => handleDragStart(e, task.id) : undefined}
-                            onDragOver={isReorderEnabled ? (e) => handleDragOver(e, taskIdx) : undefined}
-                            onDrop={isReorderEnabled ? () => handleDrop(taskIdx) : undefined}
-                            onDragEnd={isReorderEnabled ? handleDragEnd : undefined}>
-                            {isReorderEnabled && (
-                              <td className="w-7 px-2 py-3 text-center"
-                                draggable={false}
-                                onMouseDown={(e) => e.stopPropagation()}
-                                onClick={(e) => e.stopPropagation()}>
-                                <span className="cursor-grab select-none text-[14px] leading-none"
-                                  style={{ color: 'var(--text-disabled)' }}
-                                  title="Drag to reorder">
-                                  ⠿
-                                </span>
-                              </td>
-                            )}
-                            <td className="px-4 py-3 text-sm font-medium" style={{ color: 'var(--text-primary)', maxWidth: '260px' }}>
-                              <div className="flex items-center gap-1.5 min-w-0">
-                                <span className="line-clamp-1">{task.title}</span>
-                                {task.isReference && (
-                                  <span className="shrink-0 inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-medium"
-                                    style={{ backgroundColor: 'var(--accent-soft)', color: 'var(--accent-primary)', border: '1px solid var(--accent-primary)', lineHeight: 1.4 }}>
-                                    Ref
-                                  </span>
-                                )}
-                                {task.approvalStatus === 'PENDING' && (
-                                  <span className="shrink-0 inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-medium"
-                                    title="Pending approval"
-                                    style={{ backgroundColor: 'var(--state-warning-soft)', color: 'var(--state-warning)', border: '1px solid var(--state-warning)', lineHeight: 1.4 }}>
-                                    Pending Approval
-                                  </span>
-                                )}
-                                {task.approvalStatus === 'RETURNED' && (
-                                  <span className="shrink-0 inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-medium"
-                                    title="Returned for correction"
-                                    style={{ backgroundColor: 'var(--state-warning-soft)', color: 'var(--state-warning)', border: '1px solid var(--state-warning)', lineHeight: 1.4 }}>
-                                    Returned
-                                  </span>
-                                )}
-                                {task.approvalStatus === 'REJECTED' && (
-                                  <span className="shrink-0 inline-flex rounded-full px-1.5 py-0.5 text-[9px] font-medium"
-                                    title="Task request rejected"
-                                    style={{ backgroundColor: 'var(--state-error-soft)', color: 'var(--state-error)', border: '1px solid var(--state-error)', lineHeight: 1.4 }}>
-                                    Rejected
-                                  </span>
-                                )}
-                                {task.recurrenceInterval && task.recurrenceInterval !== 'NONE' && (
-                                  <span className="shrink-0 text-[10px]" style={{ color: 'var(--text-disabled)' }} title={`Recurring: ${task.recurrenceInterval}`}>↻</span>
-                                )}
-                                {/* Compact count indicators — only when > 0 (Part 16) */}
-                                {(task._count.comments > 0 || task._count.subtasks > 0) && (
-                                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[10px]" style={{ color: 'var(--text-disabled)' }}>
-                                    {task._count.comments > 0 && (
-                                      <span className="inline-flex items-center gap-0.5" title={`${task._count.comments} comment${task._count.comments !== 1 ? 's' : ''}`}>
-                                        <MessageSquare className="h-2.5 w-2.5" />{task._count.comments}
-                                      </span>
-                                    )}
-                                    {task._count.subtasks > 0 && (
-                                      <span className="inline-flex items-center gap-0.5" title={`${task._count.subtasks} subtask${task._count.subtasks !== 1 ? 's' : ''}`}>
-                                        <GitBranch className="h-2.5 w-2.5" />{task._count.subtasks}
-                                      </span>
-                                    )}
-                                  </span>
-                                )}
-                              </div>
-                            </td>
-                            {selectedListId === ALL_LISTS_ID && (
-                              <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-                                <span className="truncate block max-w-[140px]" title={task.taskList.name}>{task.taskList.name}</span>
-                              </td>
-                            )}
-                            <td className="px-4 py-3"><StatusBadge status={task.status} size="xs" /></td>
-                            <td className="px-4 py-3">
-                              {task.isReference
-                                ? <span className="text-xs" style={{ color: 'var(--text-muted)' }}>Reference</span>
-                                : <PriorityBadge priority={task.priority} />
-                              }
-                            </td>
-
-                            {/* ── Assignee cell — interactive for canAssignTasks, read-only otherwise ── */}
-                            <td className="px-4 py-3 text-xs" onClick={(e) => e.stopPropagation()}>
-                              {canAssignTasks && task.status !== 'COMPLETED' && task.status !== 'CANCELLED' ? (
-                                <div className="relative" ref={openAssigneeDropdownId === task.id ? assigneeDropdownRef : null}>
-                                  {/* Loading spinner while updating */}
-                                  {assigneeUpdating.has(task.id) ? (
-                                    <div className="flex items-center gap-1.5">
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                                    </div>
-                                  ) : task.approvalStatus === 'PENDING' ? (
-                                    /* Pending-approval: assignee locked until approved */
-                                    <div className="flex cursor-not-allowed items-center gap-1.5 opacity-50"
-                                      title="Assignment can be changed after task approval.">
-                                      {task.assignee ? (
-                                        <>
-                                          <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                                            style={{ backgroundColor: 'var(--sidebar-bg)' }}>
-                                            {task.assignee.fullName.charAt(0).toUpperCase()}
-                                          </div>
-                                          <span className="truncate" style={{ maxWidth: '80px', color: 'var(--text-secondary)' }}>{task.assignee.fullName}</span>
-                                        </>
-                                      ) : <span style={{ color: 'var(--text-disabled)' }}>—</span>}
-                                    </div>
-                                  ) : (
-                                    /* Interactive dropdown trigger */
-                                    <button type="button"
-                                      onClick={() => {
-                                        if (openAssigneeDropdownId === task.id) {
-                                          setOpenAssigneeDropdownId(null);
-                                          setAssigneeSearch('');
-                                        } else {
-                                          setOpenAssigneeDropdownId(task.id);
-                                          setAssigneeSearch('');
-                                          void loadEligibleUsers();
-                                        }
-                                      }}
-                                      className="flex items-center gap-1.5 rounded px-1 py-0.5 -mx-1 transition-colors hover:bg-[var(--bg-muted)] focus:outline-none"
-                                      style={{ color: task.assignee ? 'var(--text-secondary)' : 'var(--accent-primary)' }}
-                                      aria-haspopup="listbox"
-                                      aria-expanded={openAssigneeDropdownId === task.id}
-                                      aria-label={task.assignee ? `Assigned to ${task.assignee.fullName} — click to change` : 'Unassigned — click to assign'}>
-                                      {task.assignee ? (
-                                        <>
-                                          <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                                            style={{ backgroundColor: 'var(--sidebar-bg)' }}>
-                                            {task.assignee.fullName.charAt(0).toUpperCase()}
-                                          </div>
-                                          <span className="truncate" style={{ maxWidth: '80px' }}>{task.assignee.fullName}</span>
-                                          <ChevronDown className="h-3 w-3 flex-shrink-0 opacity-40" />
-                                        </>
-                                      ) : (
-                                        <span className="inline-flex items-center gap-1 text-xs font-medium">
-                                          <Plus className="h-3 w-3" />Assign
-                                        </span>
-                                      )}
-                                    </button>
-                                  )}
-
-                                  {/* Assignee dropdown */}
-                                  {openAssigneeDropdownId === task.id && (
-                                    <div className="absolute left-0 top-full z-30 mt-1 w-56 overflow-hidden rounded-xl shadow-lg"
-                                      style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)' }}
-                                      role="listbox" aria-label="Select assignee">
-                                      {/* Search */}
-                                      <div className="border-b px-3 py-2" style={{ borderColor: 'var(--border-default)' }}>
-                                        <div className="flex items-center gap-1.5 rounded-lg border px-2 py-1"
-                                          style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-subtle)' }}>
-                                          <Search className="h-3 w-3 flex-shrink-0" style={{ color: 'var(--text-muted)' }} />
-                                          <input type="text" placeholder="Search eligible users…" value={assigneeSearch}
-                                            onChange={(e) => setAssigneeSearch(e.target.value)}
-                                            className="flex-1 bg-transparent text-xs outline-none"
-                                            style={{ color: 'var(--text-primary)' }}
-                                            autoFocus
-                                            aria-label="Search eligible users" />
-                                        </div>
-                                      </div>
-                                      {/* User list */}
-                                      <div className="max-h-48 overflow-y-auto py-1">
-                                        {eligibleUsersLoading ? (
-                                          <div className="flex items-center justify-center py-4">
-                                            <Loader2 className="h-4 w-4 animate-spin" style={{ color: 'var(--accent-primary)' }} />
-                                          </div>
-                                        ) : eligibleUsersError ? (
-                                          <div className="px-3 py-2 text-xs" style={{ color: 'var(--state-error)' }}>
-                                            {eligibleUsersError}
-                                            <button type="button" onClick={() => { setEligibleUsersError(''); void loadEligibleUsers(); }}
-                                              className="ml-2 underline" style={{ color: 'var(--accent-primary)' }}>Retry</button>
-                                          </div>
-                                        ) : (() => {
-                                          const filtered = eligibleUsers.filter((u) =>
-                                            !assigneeSearch.trim() ||
-                                            u.fullName.toLowerCase().includes(assigneeSearch.toLowerCase()) ||
-                                            u.email.toLowerCase().includes(assigneeSearch.toLowerCase()));
-                                          if (filtered.length === 0) {
-                                            return <div className="px-3 py-2 text-xs" style={{ color: 'var(--text-muted)' }}>No eligible users found.</div>;
-                                          }
-                                          return filtered.map((u) => (
-                                            <button key={u.id} type="button"
-                                              onClick={() => void handleInlineAssign(task.id, u.id)}
-                                              disabled={u.id === task.assigneeId}
-                                              className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left disabled:cursor-default"
-                                              style={{ color: 'var(--text-primary)', opacity: u.id === task.assigneeId ? 0.6 : 1 }}
-                                              onMouseEnter={(e) => { if (u.id !== task.assigneeId) e.currentTarget.style.backgroundColor = 'var(--bg-subtle)'; }}
-                                              onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}
-                                              role="option" aria-selected={u.id === task.assigneeId}>
-                                              <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                                                style={{ backgroundColor: u.id === task.assigneeId ? 'var(--accent-primary)' : 'var(--sidebar-bg)' }}>
-                                                {u.fullName.charAt(0).toUpperCase()}
-                                              </div>
-                                              <span className="flex-1 truncate">{u.fullName || u.email || 'Unknown user'}</span>
-                                              {u.id === task.assigneeId && <span className="text-[10px]" style={{ color: 'var(--accent-primary)' }}>✓</span>}
-                                            </button>
-                                          ));
-                                        })()}
-                                      </div>
-                                      {/* Unassign */}
-                                      {task.assigneeId && (
-                                        <div className="border-t py-1" style={{ borderColor: 'var(--border-default)' }}>
-                                          <button type="button"
-                                            onClick={() => void handleInlineAssign(task.id, null)}
-                                            className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left"
-                                            style={{ color: 'var(--state-warning)' }}
-                                            onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--state-warning-soft)')}
-                                            onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                            <UserCircle className="h-3.5 w-3.5 flex-shrink-0" />
-                                            Unassign
-                                          </button>
-                                        </div>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              ) : (
-                                /* Read-only: Member, Viewer, or completed/cancelled task */
-                                task.assignee ? (
-                                  <div className="flex items-center gap-1.5">
-                                    <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-[9px] font-bold text-white"
-                                      style={{ backgroundColor: 'var(--sidebar-bg)' }}>
-                                      {task.assignee.fullName.charAt(0).toUpperCase()}
-                                    </div>
-                                    <span className="truncate" style={{ maxWidth: '90px', color: 'var(--text-secondary)' }}>{task.assignee.fullName}</span>
-                                  </div>
-                                ) : <span style={{ color: 'var(--text-disabled)' }}>—</span>
-                              )}
-                            </td>
-
-                            <td className="px-4 py-3 text-xs">
-                              {(() => {
-                                // Reference items: due date is a review date, not an overdue trigger
-                                const isOverdue = !task.isReference && task.dueDate && new Date(task.dueDate) < new Date() && task.status !== 'COMPLETED' && task.status !== 'CANCELLED';
-                                return (
-                                  <span className="inline-flex items-center gap-1"
-                                    style={{ color: isOverdue ? 'var(--state-error)' : task.dueDate ? 'var(--text-secondary)' : 'var(--text-disabled)' }}>
-                                    {isOverdue && <Clock className="h-3 w-3 flex-shrink-0" />}
-                                    {formatDate(task.dueDate)}
-                                  </span>
-                                );
-                              })()}
-                            </td>
-                            {/* Expiry Status — task-linked file expiry, separate from Due Date */}
-                            <td className="px-4 py-3 text-xs">
-                              {task.fileExpiry
-                                ? <ExpiryBadge status={task.fileExpiry.status as FileExpiryStatus} size="xs" />
-                                : <span style={{ color: 'var(--text-disabled)' }}>—</span>}
-                            </td>
-                            {/* Expiry Date */}
-                            <td className="px-4 py-3 text-xs hidden lg:table-cell" style={{ color: 'var(--text-muted)' }}>
-                              {formatDate(task.fileExpiry?.expiryDate ?? null)}
-                            </td>
-                            {/* Days Left / Overdue */}
-                            <td className="px-4 py-3 text-xs hidden xl:table-cell"
-                              style={{ color: task.fileExpiry?.status === 'EXPIRED' ? 'var(--state-error)' : task.fileExpiry?.status === 'EXPIRING_SOON' ? 'var(--state-warning)' : 'var(--text-muted)' }}>
-                              {formatDaysLeft(task.fileExpiry?.daysLeft ?? null)}
-                            </td>
-                            {/* Created — Kuwait date with tooltip */}
-                            <td className="px-4 py-3 text-xs hidden lg:table-cell" style={{ color: 'var(--text-muted)' }}>
-                              {task.createdAt ? (
-                                <span title={formatKuwaitTooltip(task.createdAt)} className="cursor-help">
-                                  {formatKuwaitDate(task.createdAt)}
-                                </span>
-                              ) : '—'}
-                            </td>
-                            {/* Updated — exact Kuwait date + time; relative time as tooltip */}
-                            <td className="px-4 py-3 text-xs" style={{ color: 'var(--text-muted)' }}>
-                              {task.updatedAt ? (
-                                <div className="flex flex-col gap-0" title={relativeTime(task.updatedAt)}>
-                                  <span style={{ color: 'var(--text-secondary)' }}>{formatKuwaitDate(task.updatedAt)}</span>
-                                  <span className="text-[10px]" style={{ color: 'var(--text-muted)' }}>{formatKuwaitTime(task.updatedAt)}</span>
-                                </div>
-                              ) : '—'}
-                            </td>
-
-                            {/* Three-dot menu */}
-                            <td className="px-2 py-3 text-right" onClick={(e) => e.stopPropagation()}>
-                              <div className="relative inline-block" ref={openMenuId === task.id ? menuRef : null}>
-                                <button type="button"
-                                  onClick={() => setOpenMenuId((prev) => prev === task.id ? null : task.id)}
-                                  className="rounded p-1 opacity-0 group-hover:opacity-100 transition-opacity"
-                                  style={{ color: 'var(--text-muted)' }} title="Task actions">
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </button>
-                                {openMenuId === task.id && (
-                                  <div className="absolute right-0 top-full z-20 mt-1 overflow-hidden rounded-xl shadow-lg"
-                                    style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)', minWidth: '170px' }}>
-                                    {(() => {
-                                      const taskIdx2 = tasks.findIndex((t) => t.id === task.id);
-                                      const isFirst  = taskIdx2 === 0;
-                                      const isLast   = taskIdx2 === tasks.length - 1;
-                                      return [
-                                        { icon: Eye,          label: 'Open task',    action: () => { setHighlightedFileId(null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false },
-                                        { icon: ClipboardCopy,label: 'Copy link',    action: () => copyTaskLink(task.id), del: false },
-                                        { icon: Copy,         label: 'Duplicate',    action: () => void handleDuplicate(task.id), del: false },
-                                        // Expiry row actions — only for tasks with a tracked file attachment (req. #12)
-                                        // Reuses the existing highlightFileId mechanism (task-detail-panel.tsx) — same
-                                        // "Opened from expiry alert" banner already wired for notification deep-links.
-                                        ...(task.fileExpiry ? [{ icon: RefreshCw, label: 'Renew / Upload Revision', action: () => { setHighlightedFileId(task.fileExpiry?.attachmentId ?? null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false }] : []),
-                                        ...(task.fileExpiry ? [{ icon: Pencil,    label: 'Set Expiry Date',         action: () => { setHighlightedFileId(task.fileExpiry?.attachmentId ?? null); setSelectedTaskId(task.id); setOpenMenuId(null); }, del: false }] : []),
-                                        ...(task.fileExpiry ? [{ icon: Plus,      label: 'Create Renewal Task',     action: () => { setCreateTaskInitialTitle(`Renew: ${task.fileExpiry?.fileName ?? task.title}`); setShowCreateTask(true); setOpenMenuId(null); }, del: false }] : []),
-                                        // Fallback reorder actions — all four, enabled only in manual-all mode
-                                        ...(isReorderEnabled && !isFirst  ? [{ icon: ChevronsUp,  label: 'Move to top',    action: () => { setOpenMenuId(null); moveTaskToTop(task.id); },    del: false }] : []),
-                                        ...(isReorderEnabled && !isFirst  ? [{ icon: ChevronUp,   label: 'Move up',         action: () => { setOpenMenuId(null); moveTaskUp(task.id); },        del: false }] : []),
-                                        ...(isReorderEnabled && !isLast   ? [{ icon: ChevronDown, label: 'Move down',        action: () => { setOpenMenuId(null); moveTaskDown(task.id); },      del: false }] : []),
-                                        ...(isReorderEnabled && !isLast   ? [{ icon: ChevronsDown,label: 'Move to bottom',  action: () => { setOpenMenuId(null); moveTaskToBottom(task.id); }, del: false }] : []),
-                                        ...(otherLists.length > 0 ? [{ icon: Move, label: 'Move to list…', action: () => { setMoveTaskId(task.id); setMoveTargetListId(otherLists[0]?.id ?? ''); setOpenMenuId(null); }, del: false }] : []),
-                                        ...(canDeleteTask ? [{ icon: Trash2, label: 'Delete task', action: () => void handleDeleteTask(task.id), del: true }] : []),
-                                      ];
-                                    })().map(({ icon: Icon, label, action, del }) => (
-                                      <button key={label} type="button" onClick={action}
-                                        className="flex w-full items-center gap-2 px-3 py-2 text-xs text-left"
-                                        style={{ color: del ? 'var(--state-error)' : 'var(--text-primary)' }}
-                                        onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = del ? 'var(--state-error-soft)' : 'var(--bg-subtle)')}
-                                        onMouseLeave={(e) => (e.currentTarget.style.backgroundColor = '')}>
-                                        <Icon className="h-3.5 w-3.5 flex-shrink-0" />
-                                        {label}
-                                      </button>
-                                    ))}
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
-                  )}
+                    )}
+                  </div>
                 </div>
-              </div>
+              </>
             )}
           </main>
         </div>
@@ -3446,14 +2233,15 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
       )}
 
       {showCreateTask && selectedListId && (
-        <CreateTaskModal workspaceId={workspaceId} taskListId={selectedListId}
+        <CreateTaskModal workspaceId={workspaceId} taskListId={createTaskListId ?? selectedListId}
           initialTitle={createTaskInitialTitle}
-          onClose={() => { setShowCreateTask(false); setCreateTaskInitialTitle(undefined); }}
+          onClose={() => { setShowCreateTask(false); setCreateTaskInitialTitle(undefined); setCreateTaskListId(null); }}
           onCreated={(task) => {
             setTasks((prev) => [...prev, task]);
             setWorkspace((prev) => {
               if (!prev) return null;
-              return { ...prev, taskLists: prev.taskLists.map((tl) => tl.id === selectedListId ? { ...tl, _count: { tasks: tl._count.tasks + 1 } } : tl) };
+              const target = createTaskListId ?? selectedListId;
+              return { ...prev, taskLists: prev.taskLists.map((tl) => tl.id === target ? { ...tl, _count: { tasks: tl._count.tasks + 1 } } : tl) };
             });
             if (task.approvalStatus === 'PENDING') {
               showToast('Task created and submitted for approval.');
@@ -3490,9 +2278,15 @@ export default function WorkspaceDetailClient({ params }: WorkspaceClientProps) 
         </div>
       )}
 
-      {selectedTaskId && (
-        <TaskDetailPanel taskId={selectedTaskId}
-          onClose={() => { setSelectedTaskId(null); setHighlightedFileId(null); }}
+      {selectedTaskId && activeTab === 'tasks' && (
+        <TaskDetailPanel key={selectedTaskId} taskId={selectedTaskId}
+          onClose={() => { setSelectedTaskId(null); setHighlightedFileId(null); setTaskPanelExpanded(false); }}
+          navigation={panelNavigation}
+          expanded={taskPanelExpanded}
+          onToggleExpand={() => setTaskPanelExpanded((v) => !v)}
+          menuActions={panelMenuActions}
+          onOpenDocuments={() => { setSelectedTaskId(null); setHighlightedFileId(null); setTaskPanelExpanded(false); setActiveTab('documents'); }}
+          onAttachmentsChanged={() => { void loadExpiryFiles(); void loadTasks(); }}
           onUpdated={(updated) => { setTasks((prev) => prev.map((t) => (t.id === updated.id ? { ...t, ...updated } : t))); }}
           onDeleted={() => { setTasks((prev) => prev.filter((t) => t.id !== selectedTaskId)); setSelectedTaskId(null); }}
           externalUpdateKey={taskUpdateKeys[selectedTaskId] ?? 0}

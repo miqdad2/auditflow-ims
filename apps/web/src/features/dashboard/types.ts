@@ -97,6 +97,10 @@ export interface NotificationItem {
   createdAt: string;
   entityType: string | null;
   entityId: string | null;
+  /** Added with the Super User dashboard Notifications preview (stored link + severity). */
+  severity?: string;
+  workspaceId?: string | null;
+  deepLink?: string | null;
 }
 
 export type WorkspaceOperationalStatus =
@@ -131,6 +135,8 @@ export interface WorkspaceStatusRow {
   issuesWaitingVerification: number;
   expiringFiles: number;
   expiredFiles: number;
+  /** File-granular counts with the expiry review's classifier (server-computed for every workspace). */
+  reviewFiles?: { expired: number; expiring: number; missing: number };
   lastActivity: string | null;
   operationalStatus: WorkspaceOperationalStatus;
   operationalStatusLabel: string;
@@ -161,6 +167,13 @@ export interface DashboardOverview {
   activeWorkspaceCount?: number;
   /** Workspace status rows for business control center (elevated only) */
   workspaceStatusRows?: WorkspaceStatusRow[];
+  /**
+   * Personal work, independent of the workspace scope. Review / approval counts use the same
+   * eligibility rules the task workflow enforces and are shared with other eligible users.
+   */
+  myWork?: { assignedOpen: number; overdue: number; reviewable: number; approvable: number };
+  /** Applied workspace scope (null = all authorised workspaces). */
+  scopeWorkspaceId?: string | null;
   lastUpdated: string;
 }
 

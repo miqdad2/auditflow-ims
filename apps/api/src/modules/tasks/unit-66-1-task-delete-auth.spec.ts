@@ -17,6 +17,9 @@
  * bootstrapped in Jest unit tests.
  */
 
+// Module scope: keeps this file's helpers (e.g. makeTask) from colliding with other spec files.
+export {};
+
 // ─── Local duplicates of role/permission extractors ──────────────────────────
 
 function extractUserRoles(actor: Record<string, unknown>): string[] {

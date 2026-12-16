@@ -9,6 +9,9 @@
  *  - Status label "Awaiting Review" not "Waiting Review"
  */
 
+// Module scope: keeps this file's helpers (e.g. makeTask) from colliding with other spec files.
+export {};
+
 // ─── Mirror of frontend types and helpers (pure functions, no DB) ─────────────
 
 interface MockTask {

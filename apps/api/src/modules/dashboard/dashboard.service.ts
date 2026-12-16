@@ -1,4 +1,5 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { WorkspacesService } from '../workspaces/workspaces.service';
 import { PrismaService } from '../../common/prisma.service';
 import {
   computeWorkspaceOperationalStatus,
@@ -6,6 +7,8 @@ import {
   type WorkspaceOperationalStatus,
   type WorkspaceStatusReason,
 } from '../workspaces/workspace-status.helper';
+import { classifyFileExpiry } from '../tasks/file-expiry.util';
+import { reviewableTaskWhere, approvableTaskWhere } from '../tasks/task-review-eligibility';
 
 const ELEVATED_ROLES = ['SUPER_ADMIN', 'IT_ADMIN', 'ISO_MANAGER', 'QHSE_USER', 'SUPER_USER'] as const;
 
@@ -28,6 +31,12 @@ export interface WorkspaceStatusRow {
   issuesWaitingVerification: number;
   expiringFiles: number;
   expiredFiles: number;
+  /**
+   * File-granular expiry counts with the workspace expiry review's rule (classifyFileExpiry,
+   * one per current attachment on root tasks; "No Expiry" files are not "missing").
+   * Used by Needs attention and the Expired files KPI.
+   */
+  reviewFiles: { expired: number; expiring: number; missing: number };
   lastActivity: string | null;
   operationalStatus: WorkspaceOperationalStatus;
   operationalStatusLabel: string;
@@ -44,19 +53,39 @@ function getAccessTier(roles: string[]): AccessTier {
 
 @Injectable()
 export class DashboardService {
-  constructor(private prisma: PrismaService) {}
+  constructor(
+    private prisma: PrismaService,
+    // Optional only so existing unit tests can construct the service with Prisma alone.
+    @Optional() private workspaces?: WorkspacesService,
+  ) {}
 
-  async getOverview(actorId: string, actorRoles: string[], actorDeptId: string | null) {
+  async getOverview(actorId: string, actorRoles: string[], actorDeptId: string | null, scopeWorkspaceId?: string, actorPerms: string[] = []) {
     const tier = getAccessTier(actorRoles);
     const now  = new Date();
     const in30  = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000);
 
+    // Optional single-workspace scope: validated with the existing workspace access check
+    // (404/403 as for the workspace page). Narrows workspace-dependent figures only; personal
+    // figures (my assignments, notifications) keep their personal scope.
+    let wsTaskIds: string[] | null = null;
+    if (scopeWorkspaceId) {
+      if (!this.workspaces) throw new Error('Workspace scope unavailable');
+      // assertWorkspaceAccess returns early for elevated roles, so confirm the workspace exists
+      // (an unknown id must not render as an all-zero "healthy" dashboard).
+      if (!(await this.prisma.workspace.findUnique({ where: { id: scopeWorkspaceId }, select: { id: true } }))) {
+        throw new NotFoundException('Workspace not found');
+      }
+      await this.workspaces.assertWorkspaceAccess(scopeWorkspaceId, actorId, actorRoles, actorDeptId);
+      wsTaskIds = (await this.prisma.task.findMany({ where: { workspaceId: scopeWorkspaceId }, select: { id: true } })).map((t) => t.id);
+    }
+    const wsScope = scopeWorkspaceId ? { workspaceId: scopeWorkspaceId } : {};
+
     // ─── Where clauses scoped by access tier ──────────────────────────────────
     // isReference: false — exclude reference-only items from all operational task KPIs
     // approvalStatus: 'APPROVED' — exclude MEMBER pending tasks from all KPIs (Unit 63.1)
-    const taskWhere = { ...this.buildTaskWhere(tier, actorId, actorDeptId), isReference: false, approvalStatus: 'APPROVED' };
-    const docWhere      = this.buildDocWhere(tier, actorId, actorDeptId);
-    const ncrWhere      = this.buildNcrWhere(tier, actorId, actorDeptId);
+    const taskWhere = { ...this.buildTaskWhere(tier, actorId, actorDeptId), isReference: false, approvalStatus: 'APPROVED', ...wsScope };
+    const docWhere      = { ...this.buildDocWhere(tier, actorId, actorDeptId), ...wsScope };
+    const ncrWhere      = { ...this.buildNcrWhere(tier, actorId, actorDeptId), ...wsScope };
     const checklistWhere = this.buildChecklistWhere(tier, actorId, actorDeptId);
 
     const overdueTaskWhere = {
@@ -159,7 +188,10 @@ export class DashboardService {
 
       // Recent activity — show own events for non-elevated users
       this.prisma.activityEvent.findMany({
-        where: tier === 'ELEVATED' ? {} : { actorId },
+        where: {
+          ...(tier === 'ELEVATED' ? {} : { actorId }),
+          ...(scopeWorkspaceId ? { OR: [{ entityType: 'TASK', entityId: { in: wsTaskIds ?? [] } }, { entityType: 'WORKSPACE', entityId: scopeWorkspaceId }] } : {}),
+        },
         orderBy: { createdAt: 'desc' },
         take: 10,
         select: {
@@ -194,6 +226,7 @@ export class DashboardService {
         ? this.prisma.document.findMany({
             where: {
               ...(tier === 'DEPT_MANAGER' && actorDeptId ? { departmentId: actorDeptId } : {}),
+              ...wsScope,
               status: 'UNDER_REVIEW',
             },
             orderBy: { updatedAt: 'asc' },
@@ -252,6 +285,10 @@ export class DashboardService {
           createdAt: true,
           entityType: true,
           entityId: true,
+          // Added for the dashboard Notifications preview (direct, already-stored navigation).
+          severity: true,
+          workspaceId: true,
+          deepLink: true,
         },
       }),
 
@@ -259,14 +296,14 @@ export class DashboardService {
       // For elevated users: all; for others: return 0 (section hidden in UI)
       tier === 'ELEVATED'
         ? this.prisma.fileAttachment.count({
-            where: { entityType: 'TASK', isSuperseded: false, expiryDate: { gte: now, lte: in30 } },
+            where: { entityType: 'TASK', isSuperseded: false, expiryDate: { gte: now, lte: in30 }, ...(wsTaskIds ? { entityId: { in: wsTaskIds } } : {}) },
           }).catch(() => 0)
         : Promise.resolve(0),
 
       // Task file attachments already expired (not superseded)
       tier === 'ELEVATED'
         ? this.prisma.fileAttachment.count({
-            where: { entityType: 'TASK', isSuperseded: false, expiryDate: { lt: now } },
+            where: { entityType: 'TASK', isSuperseded: false, expiryDate: { lt: now }, ...(wsTaskIds ? { entityId: { in: wsTaskIds } } : {}) },
           }).catch(() => 0)
         : Promise.resolve(0),
 
@@ -284,7 +321,7 @@ export class DashboardService {
               }
             : { status: 'ACTIVE', members: { some: { userId: actorId } } },
         select: { id: true },
-        take: 100,
+        // No cap: this is the authoritative "Active workspaces" count and the socket room list.
       }),
     ]);
 
@@ -354,8 +391,28 @@ export class DashboardService {
 
     // ─── Workspace status rows (elevated only, run after main queries) ────────
     const workspaceStatusRows: WorkspaceStatusRow[] = tier === 'ELEVATED'
-      ? await this.getWorkspaceStatusRows(now)
+      ? await this.getWorkspaceStatusRows(now, scopeWorkspaceId)
       : [];
+
+    // ─── My work (personal; independent of the workspace scope selector) ────────
+    // Review / approval eligibility comes from the same rules the task workflow enforces.
+    const personalScope = tier !== 'ELEVATED' ? this.taskWsVis(tier, actorId, actorDeptId) : {};
+    const reviewWhere  = reviewableTaskWhere(actorId, actorRoles, actorPerms);
+    const opBase = { parentTaskId: null, isReference: false, ...personalScope };
+    const [myOpenCount, myOverdueCount, reviewableCount, approvableCount] = await Promise.all([
+      this.prisma.task.count({ where: myAssignmentWhere }),
+      this.prisma.task.count({ where: { ...myAssignmentWhere, dueDate: { lt: now } } }),
+      reviewWhere
+        ? this.prisma.task.count({ where: { AND: [opBase, { status: 'WAITING_REVIEW', approvalStatus: 'APPROVED' }, reviewWhere] } })
+        : Promise.resolve(0),
+      this.prisma.task.count({ where: { AND: [{ parentTaskId: null, ...personalScope }, { approvalStatus: 'PENDING' }, approvableTaskWhere(actorId, actorRoles)] } }),
+    ]);
+    const myWork = {
+      assignedOpen: myOpenCount,          // open tasks assigned to me
+      overdue:      myOverdueCount,       // of those, past due
+      reviewable:   reviewableCount,      // awaiting review that I am permitted to review (shared with other reviewers)
+      approvable:   approvableCount,      // pending task requests I am permitted to approve (shared with other approvers)
+    };
 
     // ─── Shape department readiness ───────────────────────────────────────────
     const deptReadinessMap = new Map<string, {
@@ -451,10 +508,13 @@ export class DashboardService {
         expired:      taskFileExpired     as number,
       },
       // Fields for frontend socket room joining and workspace awareness
+      myWork,
       accessibleWorkspaceIds: (accessibleWorkspaces as Array<{ id: string }>).map((w) => w.id),
       myWorkspacesCount:      accessibleWorkspaces.length,
       activeWorkspaceCount:   accessibleWorkspaces.length,
       workspaceStatusRows,
+      // Echo of the applied scope (null = all authorised workspaces).
+      scopeWorkspaceId:       scopeWorkspaceId ?? null,
       lastUpdated:            now.toISOString(),
     };
   }
@@ -598,15 +658,20 @@ export class DashboardService {
     return wsVis;
   }
 
-  private async getWorkspaceStatusRows(now: Date): Promise<WorkspaceStatusRow[]> {
+  /**
+   * Status rows for EVERY active workspace (optionally one workspace). Release blocker fix:
+   * the previous `take: 50` (alphabetical) silently dropped workspaces from Needs attention
+   * and the Expired files KPI. Rows are compact summaries; previews are bounded in the UI.
+   * Query count is fixed (no per-workspace queries).
+   */
+  private async getWorkspaceStatusRows(now: Date, scopeWorkspaceId?: string): Promise<WorkspaceStatusRow[]> {
     const eod = endOfDayKuwait(now);
 
     // ── Round 1: workspace-level batch queries ────────────────────────────────
     const [workspaces, taskDetailRows, docsUnderReviewRows, ncrDetailRows, deptRows] = await Promise.all([
       this.prisma.workspace.findMany({
-        where: { status: 'ACTIVE' },
+        where: { status: 'ACTIVE', ...(scopeWorkspaceId ? { id: scopeWorkspaceId } : {}) },
         orderBy: { name: 'asc' },
-        take: 50,
         select: {
           id: true,
           name: true,
@@ -619,7 +684,7 @@ export class DashboardService {
       }),
       // Task detail rows for operational status engine (non-reference, parent tasks only)
       this.prisma.task.findMany({
-        where: { parentTaskId: null },
+        where: { parentTaskId: null, ...(scopeWorkspaceId ? { workspaceId: scopeWorkspaceId } : {}) },
         select: {
           id: true,
           workspaceId: true,
@@ -651,15 +716,16 @@ export class DashboardService {
       .filter((t) => t.workspaceId !== null && workspaceIds.has(t.workspaceId))
       .map((t) => t.id);
 
+    // Current (non-superseded) task attachments, minimal fields. Unscoped: one query mapped to
+    // workspaces in memory (a huge IN list of task ids would hit Postgres parameter limits).
     const fileAttachmentRows = relevantTaskIds.length > 0
       ? await this.prisma.fileAttachment.findMany({
           where: {
             entityType: 'TASK',
-            entityId: { in: relevantTaskIds },
             isSuperseded: false,
-            expiryDate: { not: null },
+            ...(scopeWorkspaceId ? { entityId: { in: relevantTaskIds } } : {}),
           },
-          select: { entityId: true, expiryDate: true, reminderDays: true },
+          select: { entityId: true, expiryDate: true, reminderDays: true, validityPeriod: true },
         })
       : [];
 
@@ -739,6 +805,16 @@ export class DashboardService {
         return expiry.getTime() - eod.getTime() <= reminderMs;
       }).length;
 
+      // File-granular counts with the expiry review's classifier (all current files on root tasks).
+      const reviewFiles = { expired: 0, expiring: 0, missing: 0 };
+      for (const f of wsFiles) {
+        if (!f.expiryDate && f.validityPeriod === 'NONE') continue; // "No Expiry" files are not missing
+        const st = classifyFileExpiry(f.expiryDate, f.reminderDays, now).status;
+        if (st === 'EXPIRED') reviewFiles.expired += 1;
+        else if (st === 'EXPIRING_SOON') reviewFiles.expiring += 1;
+        else if (st === 'MISSING_EXPIRY_DATE') reviewFiles.missing += 1;
+      }
+
       const overdueIssues              = wsNcrs.filter((n) =>
         n.status === 'OVERDUE' || (n.dueDate !== null && new Date(n.dueDate) < eod),
       ).length;
@@ -785,6 +861,7 @@ export class DashboardService {
         issuesWaitingVerification: opResult.metrics.issuesWaitingVerification,
         expiringFiles,
         expiredFiles,
+        reviewFiles,
         lastActivity:              ws.updatedAt.toISOString(),
         operationalStatus:         opResult.status,
         operationalStatusLabel:    opResult.label,
@@ -930,7 +1007,7 @@ export class DashboardService {
       this.prisma.workspace.findMany({
         where: wsListScope,
         orderBy: { name: 'asc' },
-        take: 50,
+        // No cap (release blocker fix): department performance is aggregated from this list.
         select: {
           id: true, name: true, departmentId: true,
           department: { select: { name: true } },
@@ -1110,6 +1187,7 @@ export class DashboardService {
       AT_RISK: 'At Risk',   CRITICAL: 'Critical',
     };
 
+    const HEALTH_RANK: Record<string, number> = { CRITICAL: 0, AT_RISK: 1, ATTENTION: 2, ON_TRACK: 3 };
     const organizationHealth = workspaces.map((ws) => {
       const tasks    = wsTaskMap.get(ws.id) ?? {};
       const ncrs     = wsNcrMap.get(ws.id)  ?? {};
@@ -1126,7 +1204,7 @@ export class DashboardService {
         openTasks: total - done, overdueTasks: overdue,
         criticalIssues: critNcr, totalIssues: allNcr,
       };
-    });
+    }).sort((x, y) => (HEALTH_RANK[x.health] ?? 9) - (HEALTH_RANK[y.health] ?? 9) || x.workspaceName.localeCompare(y.workspaceName));
 
     // ─── Pending decisions ────────────────────────────────────────────────────
     const pendingDecisions = pendingDocDecisions.map((d) => ({

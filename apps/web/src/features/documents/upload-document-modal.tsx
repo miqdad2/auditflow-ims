@@ -14,13 +14,22 @@ interface Props {
   departments: Department[];
   workspaces:  Workspace[];
   defaultWorkspaceId?: string;
+  /** Optional file pre-selected by drag-and-drop (Unit 71). Validated exactly like a picked file. */
+  initialFile?: File | null;
   onClose:   () => void;
   onCreated: (doc: DocumentDetail) => void;
 }
 
 const ALLOWED_EXTENSIONS = ['.pdf','.doc','.docx','.xls','.xlsx','.ppt','.pptx','.jpg','.jpeg','.png','.txt','.csv'];
 
-export function UploadDocumentModal({ departments, workspaces, defaultWorkspaceId, onClose, onCreated }: Props) {
+function validateFile(f: File): string {
+  const ext = '.' + f.name.split('.').pop()!.toLowerCase();
+  if (!ALLOWED_EXTENSIONS.includes(ext)) return `File type '${ext}' is not allowed.`;
+  if (f.size > 25 * 1024 * 1024) return 'File size exceeds the 25 MB limit.';
+  return '';
+}
+
+export function UploadDocumentModal({ departments, workspaces, defaultWorkspaceId, initialFile, onClose, onCreated }: Props) {
   const { token } = useAuth();
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -32,21 +41,18 @@ export function UploadDocumentModal({ departments, workspaces, defaultWorkspaceI
   const [workspaceId, setWorkspaceId]   = useState(defaultWorkspaceId ?? '');
   const [reviewDate, setReviewDate]     = useState('');
   const [expiryDate, setExpiryDate]     = useState('');
-  const [file, setFile]                 = useState<File | null>(null);
-  const [error, setError]               = useState('');
+  // A dropped file goes through the same extension/size checks as the file picker.
+  const initialError = initialFile ? validateFile(initialFile) : '';
+  const [file, setFile]                 = useState<File | null>(initialFile && !initialError ? initialFile : null);
+  const [error, setError]               = useState(initialError);
   const [loading, setLoading]           = useState(false);
 
   function handleFileChange(e: ChangeEvent<HTMLInputElement>) {
     const f = e.target.files?.[0] ?? null;
     if (!f) return;
-    const ext = '.' + f.name.split('.').pop()!.toLowerCase();
-    if (!ALLOWED_EXTENSIONS.includes(ext)) {
-      setError(`File type '${ext}' is not allowed.`);
-      e.target.value = '';
-      return;
-    }
-    if (f.size > 25 * 1024 * 1024) {
-      setError('File size exceeds the 25 MB limit.');
+    const problem = validateFile(f);
+    if (problem) {
+      setError(problem);
       e.target.value = '';
       return;
     }

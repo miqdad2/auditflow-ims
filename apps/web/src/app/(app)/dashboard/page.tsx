@@ -1,7 +1,7 @@
 'use client';
 
 import {
-  useState, useEffect, useCallback, useRef,
+  useState, useEffect, useCallback, useRef, useMemo,
   type ElementType,
 } from 'react';
 import Link from 'next/link';
@@ -11,16 +11,17 @@ import {
   Bell, Activity, ListChecks,
   Wifi, WifiOff, Building2, Zap, CalendarDays,
   CheckCircle2, Users, TrendingUp, LayoutDashboard,
-  ShieldAlert, Lock,
+  ShieldAlert,
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
+import { useToast } from '@/lib/toast-provider';
 import { apiGet, ApiError } from '@/lib/api';
 import { useSocket } from '@/lib/socket-provider';
 import type {
   DashboardOverview, WorkspaceStatusRow,
 } from '@/features/dashboard/types';
-import type { ActionItem, ActionPreview, DetectionRule } from '@/features/business-actions/types';
-import { RULE_LABELS, RULE_COLOR } from '@/features/business-actions/types';
+import { RequiresAttention, filesFromRows, fileTotals } from '@/features/dashboard/requires-attention';
+import { SuperAdminDashboard } from '@/features/dashboard/super-admin-dashboard';
 
 // ─── Role helpers ──────────────────────────────────────────────────────────────
 
@@ -101,44 +102,6 @@ function priorityColor(priority: string): string {
   }
 }
 
-// ─── Action Center tab routing ─────────────────────────────────────────────────
-
-type ActionTab = 'all' | 'tasks' | 'approvals' | 'documents' | 'issues' | 'expiry';
-
-const TAB_RULES: Record<ActionTab, DetectionRule[]> = {
-  all:       [],
-  tasks:     ['OVERDUE_TASK', 'UNASSIGNED_TASK'],
-  approvals: [],
-  documents: ['DOCUMENT_UNDER_REVIEW'],
-  issues:    ['OPEN_ISSUE', 'OVERDUE_ISSUE', 'ISSUE_WAITING_VERIFICATION'],
-  expiry:    ['EXPIRED_FILE', 'EXPIRING_FILE'],
-};
-
-function filterByTab(items: ActionItem[], tab: ActionTab): ActionItem[] {
-  if (tab === 'all' || tab === 'approvals') return items;
-  const rules = TAB_RULES[tab];
-  return items.filter((i) => rules.includes(i.ruleKey));
-}
-
-function ruleColorVars(rule: DetectionRule): { color: string; bg: string } {
-  const c = RULE_COLOR[rule];
-  switch (c) {
-    case 'error':   return { color: 'var(--state-error)',   bg: 'var(--state-error-soft)' };
-    case 'warning': return { color: 'var(--state-warning)', bg: 'var(--state-warning-soft)' };
-    case 'info':    return { color: 'var(--accent-primary)', bg: 'var(--accent-soft)' };
-    default:        return { color: 'var(--text-muted)',    bg: 'var(--bg-muted)' };
-  }
-}
-
-function actionLink(item: ActionItem): string | null {
-  if (item.entityType === 'TASK' && item.workspaceId)       return `/workspaces/${item.workspaceId}?task=${item.entityId}`;
-  if (item.entityType === 'DOCUMENT')                       return `/documents/${item.entityId}`;
-  if (item.entityType === 'FILE_ATTACHMENT' && item.workspaceId) return `/workspaces/${item.workspaceId}`;
-  if (item.entityType === 'ISSUE')                          return `/ncr-capa`;
-  if (item.entityType === 'WORKSPACE')                      return `/workspaces/${item.entityId}`;
-  return null;
-}
-
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function KpiCard({
@@ -217,14 +180,25 @@ export default function DashboardPage() {
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
   const [hasUpdates, setHasUpdates]   = useState(false);
   const [localUnread, setLocalUnread] = useState<number | null>(null);
+  const { showToast } = useToast();
 
-  // BAC items (one fetch — no separate BusinessActionCenter component on dashboard)
-  const [bacItems, setBacItems]     = useState<ActionItem[]>([]);
-  const [bacLoading, setBacLoading] = useState(false);
-  const [bacError, setBacError]     = useState(false);
+  // Super User dashboard: workspace scope ('' = all authorised workspaces). Validated by the API.
+  const isSuperUserDash = (user?.roles ?? []).includes('SUPER_USER') && !(user?.roles ?? []).includes('SUPER_ADMIN');
+  const [scope, setScope] = useState('');
+  const [scopeOptions, setScopeOptions] = useState<Array<{ id: string; name: string }>>([]);
+  const loadSeq = useRef(0);
+  useEffect(() => {
+    if (!token || !isSuperUserDash) return;
+    let live = true;
+    // Same authorised workspace list the Report Center filter uses.
+    apiGet<{ workspaces: Array<{ id: string; name: string }> }>('/reports/options', token)
+      .then((r) => { if (live) setScopeOptions([...r.workspaces].sort((a, b) => a.name.localeCompare(b.name))); })
+      .catch(() => { /* selector then offers All workspaces only */ });
+    return () => { live = false; };
+  }, [token, isSuperUserDash]);
 
-  // Unified Action Center tab
-  const [actionTab, setActionTab] = useState<ActionTab>('all');
+  // Requires Attention file-granular expiry counts (elevated dashboards only — the
+  // per-workspace rows it is built from are only returned to elevated roles).
 
   // Activity / Notifications tab
   const [feedTab, setFeedTab] = useState<'activity' | 'notifications'>('activity');
@@ -238,41 +212,34 @@ export default function DashboardPage() {
     setLoading(true);
     setError('');
     setHasUpdates(false);
+    const mine = ++loadSeq.current;
+    const scoped = isSuperUserDash && scope ? scope : '';
     try {
-      const json = await apiGet<DashboardOverview>('/dashboard/overview', token);
+      const json = await apiGet<DashboardOverview>(`/dashboard/overview${scoped ? `?workspaceId=${encodeURIComponent(scoped)}` : ''}`, token);
+      if (mine !== loadSeq.current) return; // a newer scope/refresh superseded this response
       setData(json);
       setLastRefresh(new Date());
       setLocalUnread(null);
       initialLoadDoneRef.current = true;
     } catch (err) {
+      if (mine !== loadSeq.current) return;
+      if (scoped) {
+        // Never keep showing the previous scope's figures under the new label.
+        showToast('That workspace could not be loaded. Showing all workspaces.', 'error');
+        setScope('');
+        return;
+      }
       setError(friendlyApiError(err));
     } finally {
-      setLoading(false);
+      if (mine === loadSeq.current) setLoading(false);
     }
-  }, [token]);
-
-  const loadBac = useCallback(async () => {
-    if (!token) return;
-    setBacLoading(true);
-    setBacError(false);
-    try {
-      const p = await apiGet<ActionPreview>('/business-actions/preview', token);
-      setBacItems(p.items);
-    } catch {
-      setBacError(true);
-    } finally {
-      setBacLoading(false);
-    }
-  }, [token]);
+  }, [token, isSuperUserDash, scope, showToast]);
 
   useEffect(() => { void load(); }, [load]);
 
-  useEffect(() => {
-    const userRoles = user?.roles ?? [];
-    if (!userRoles.some((r) => SUPER_ROLES.includes(r))) return;
-    void loadBac();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, user?.id]);
+  // File-granular counts come with the overview (computed server-side for every authorised
+  // workspace) — no separate download of every file row (release blocker fix).
+  const attentionFiles = useMemo(() => filesFromRows(data?.workspaceStatusRows), [data]);
 
   useEffect(() => {
     if (!data?.accessibleWorkspaceIds?.length) return;
@@ -289,7 +256,6 @@ export default function DashboardPage() {
     // Compute roles inside effect so the effect re-runs when user/roles change.
     const currentRoles = user?.roles ?? [];
     const elevated  = currentRoles.some((r) => ELEVATED.includes(r));
-    const superRole = currentRoles.some((r) => SUPER_ROLES.includes(r));
 
     function scheduleDashboardRefresh() {
       if (!initialLoadDoneRef.current) return;
@@ -298,7 +264,6 @@ export default function DashboardPage() {
         if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
         refreshTimerRef.current = setTimeout(() => {
           void load();
-          if (superRole) void loadBac(); // refresh BAC for super roles
         }, 500);
       } else {
         // Normal users: stale banner (personal dashboard, less time-sensitive)
@@ -318,7 +283,7 @@ export default function DashboardPage() {
       socket.off('workspace.access.removed', handleAccessRemoved);
       if (refreshTimerRef.current) clearTimeout(refreshTimerRef.current);
     };
-  }, [socket, load, loadBac, user]);
+  }, [socket, load, user]);
 
   // ─── Role detection ──────────────────────────────────────────────────────────
   const roles       = user?.roles ?? [];
@@ -354,6 +319,44 @@ export default function DashboardPage() {
 
   if (!data) return null;
 
+  // ════════════════════════════════════════════════════════════════════════════
+  // SUPER ADMIN DASHBOARD (Unit 67) — same data, same refresh/socket wiring;
+  // presentation only. Super User / other roles keep the layouts below.
+  // ════════════════════════════════════════════════════════════════════════════
+  // SUPER USER DASHBOARD (approved RECAFCO-Super-User-Dashboard reference) — same component as
+  // the Super Admin dashboard in its 'super-user' variant; other elevated roles keep the layout below.
+  if (isSuperUserDash) {
+    return (
+      <SuperAdminDashboard
+        variant="super-user"
+        data={data}
+        files={attentionFiles}
+        canManage={user?.permissions?.includes('project.update') ?? false}
+        loading={loading}
+        connected={connected}
+        lastRefresh={lastRefresh}
+        onRefresh={() => { void load(); }}
+        scope={scope}
+        scopeOptions={scopeOptions}
+        onScopeChange={setScope}
+      />
+    );
+  }
+
+  if (roles.includes('SUPER_ADMIN')) {
+    return (
+      <SuperAdminDashboard
+        data={data}
+        files={attentionFiles}
+        canManage={user?.permissions?.includes('project.update') ?? false}
+        loading={loading}
+        connected={connected}
+        lastRefresh={lastRefresh}
+        onRefresh={() => { void load(); }}
+      />
+    );
+  }
+
   const {
     taskSummary, documentSummary, ncrCapaSummary,
     overdueSummary, recentActivity, myAssignments, pendingReviews,
@@ -363,22 +366,12 @@ export default function DashboardPage() {
 
   const unreadCount  = localUnread ?? notificationSummary.unread;
   const openIssues   = ncrCapaSummary.open + ncrCapaSummary.inProgress + ncrCapaSummary.overdue;
-  const totalExpiry  = (taskFileSummary?.expired ?? 0) + (taskFileSummary?.expiringSoon ?? 0);
+  // File-granular expiry counts (same source as Requires Attention and the workspace expiry
+  // review); the overview's taskFileSummary is used only if that request failed.
+  const ft = fileTotals(attentionFiles, workspaceStatusRows);
+  const fileExpired  = ft ? ft.expired  : attentionFiles.error ? (taskFileSummary?.expired ?? 0) : null;
+  const fileExpiring = ft ? ft.expiring : attentionFiles.error ? (taskFileSummary?.expiringSoon ?? 0) : null;
   const showNoWorkspace = isRestricted && myWorkspacesCount === 0;
-
-  // Approval rows from workspace status (for Approvals tab)
-  const approvalWorkspaces = workspaceStatusRows.filter((ws) => (ws.pendingApprovalTasks ?? 0) > 0);
-  const totalPendingApprovals = approvalWorkspaces.reduce((s, ws) => s + (ws.pendingApprovalTasks ?? 0), 0);
-
-  // Tab counts for the Unified Action Center
-  const tabCounts: Record<ActionTab, number> = {
-    all:       bacItems.length + totalPendingApprovals,
-    tasks:     filterByTab(bacItems, 'tasks').length,
-    approvals: totalPendingApprovals,
-    documents: filterByTab(bacItems, 'documents').length,
-    issues:    filterByTab(bacItems, 'issues').length,
-    expiry:    filterByTab(bacItems, 'expiry').length,
-  };
 
   // ─── Attention items for normal users ────────────────────────────────────────
   const attentionItems: { label: string; count: number; href: string; urgent: boolean }[] = [];
@@ -389,7 +382,7 @@ export default function DashboardPage() {
   if (canReview && pendingReviews.length > 0)
     attentionItems.push({ label: 'Pending document reviews', count: pendingReviews.length, href: '/documents', urgent: false });
   if ((taskFileSummary?.expired ?? 0) > 0)
-    attentionItems.push({ label: 'Expired task files', count: taskFileSummary!.expired, href: '/action-center', urgent: true });
+    attentionItems.push({ label: 'Expired task files', count: taskFileSummary!.expired, href: '/reports/file-expiry', urgent: true });
 
   // ─── Header ──────────────────────────────────────────────────────────────────
   const headerTitle    = isSuperRole || isElevated ? 'Operations Control Center' : 'My Dashboard';
@@ -456,20 +449,21 @@ export default function DashboardPage() {
   // ════════════════════════════════════════════════════════════════════════════
 
   if (isElevated) {
-    const tabLabel: Record<ActionTab, string> = {
-      all:       'All',
-      tasks:     'Tasks',
-      approvals: 'Approvals',
-      documents: 'Documents',
-      issues:    'Issues',
-      expiry:    'Expiry',
-    };
-
-    const visibleBacItems = actionTab === 'approvals' ? [] : filterByTab(bacItems, actionTab);
-
     // My Work personal stats
-    const myOpenTasks     = myAssignments.length;
-    const myWaitingReview = myAssignments.filter((t) => t.status === 'WAITING_REVIEW').length;
+    // My Work: personal, eligibility-based counts from the API (same definitions as the
+    // Super Admin / Super User dashboards; shared with other eligible reviewers / approvers).
+    const mw = data.myWork;
+    const myOpenTasks     = mw?.assignedOpen ?? myAssignments.length;
+    const myReviewable    = mw?.reviewable ?? 0;
+    const myApprovable    = mw?.approvable ?? 0;
+    const myOverdueCount  = mw?.overdue ?? myAssignments.filter((t) => isOverdue(t.dueDate, t.status)).length;
+    // Workspace Health preview: every active workspace is in workspaceStatusRows (no 50 cap);
+    // show the most urgent rows here and say when more exist.
+    const WS_RANK: Record<string, number> = { CRITICAL: 0, NEEDS_ATTENTION: 1, SETUP_REQUIRED: 2, IN_PROGRESS: 3, HEALTHY: 4, INACTIVE: 5 };
+    const WS_PREVIEW = 8;
+    const wsPreview = [...workspaceStatusRows]
+      .sort((a, b) => (WS_RANK[a.operationalStatus] ?? 9) - (WS_RANK[b.operationalStatus] ?? 9) || a.name.localeCompare(b.name))
+      .slice(0, WS_PREVIEW);
 
     return (
       <div className="flex flex-col gap-4">
@@ -498,7 +492,7 @@ export default function DashboardPage() {
             sub={taskSummary.waitingReview ? 'tasks submitted for review' : 'none pending'}
             icon={Clock}
             warning={(taskSummary.waitingReview ?? 0) > 0}
-            href="/tasks?view=waiting-review"
+            href="/tasks?view=awaiting-review"
           />
           <KpiCard
             label="Overdue Tasks"
@@ -519,195 +513,18 @@ export default function DashboardPage() {
           />
           <KpiCard
             label="Expiring / Expired Files"
-            value={totalExpiry}
-            sub={`${taskFileSummary?.expired ?? 0} expired · ${taskFileSummary?.expiringSoon ?? 0} expiring`}
+            value={fileExpired === null || fileExpiring === null ? '…' : fileExpired + fileExpiring}
+            sub={fileExpired === null || fileExpiring === null ? 'checking files…' : `${fileExpired} expired · ${fileExpiring} expiring`}
             icon={CalendarDays}
-            urgent={(taskFileSummary?.expired ?? 0) > 0}
-            warning={(taskFileSummary?.expiringSoon ?? 0) > 0 && (taskFileSummary?.expired ?? 0) === 0}
-            // Only link users who actually have Action Center access (SUPER_ROLES) — ISO_MANAGER/
-            // QHSE_USER see this card too but would hit Access Denied on /action-center; no change
-            // to who can access it, just avoid linking to a page they'd be denied.
-            href={isSuperRole ? '/action-center?type=EXPIRY' : undefined}
+            urgent={(fileExpired ?? 0) > 0}
+            warning={(fileExpiring ?? 0) > 0 && (fileExpired ?? 0) === 0}
+            // File Expiry report: file-granular, scoped to the user's authorised workspaces.
+            href="/reports/file-expiry"
           />
         </div>
 
-        {/* ── 2. Unified Action Center ── */}
-        <div className="rounded-xl" style={{ backgroundColor: 'var(--bg-surface)', border: '1px solid var(--border-default)' }}>
-          {/* Header */}
-          <div className="flex items-center justify-between px-5 py-3 border-b" style={{ borderColor: 'var(--border-default)' }}>
-            <div className="flex items-center gap-2">
-              <div className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{
-                  backgroundColor: bacItems.length > 0 || totalPendingApprovals > 0 ? 'var(--state-error-soft)' : 'var(--bg-muted)',
-                  color: bacItems.length > 0 || totalPendingApprovals > 0 ? 'var(--state-error)' : 'var(--text-muted)',
-                }}>
-                <AlertTriangle className="h-4 w-4" />
-              </div>
-              <h2 className="text-sm font-semibold" style={{ color: 'var(--text-primary)' }}>Action Center</h2>
-              {!bacLoading && (bacItems.length > 0 || totalPendingApprovals > 0) && (
-                <span className="rounded-full px-2 py-0.5 text-[10px] font-semibold"
-                  style={{ backgroundColor: 'var(--state-error-soft)', color: 'var(--state-error)' }}>
-                  {tabCounts.all}
-                </span>
-              )}
-            </div>
-            <Link href="/action-center"
-              className="flex items-center gap-1 text-xs font-medium"
-              style={{ color: 'var(--accent-primary)' }}>
-              <Zap className="h-3 w-3" /> Full Action Center <ChevronRight className="h-3 w-3" />
-            </Link>
-          </div>
-
-          {/* Tabs */}
-          <div className="flex items-center gap-1 px-5 pt-2.5 pb-0 overflow-x-auto">
-            {(['all', 'tasks', 'approvals', 'documents', 'issues', 'expiry'] as ActionTab[]).map((tab) => {
-              const count = tabCounts[tab];
-              const active = actionTab === tab;
-              return (
-                <button
-                  key={tab}
-                  onClick={() => setActionTab(tab)}
-                  className="flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition-colors"
-                  style={{
-                    backgroundColor: active ? 'var(--accent-primary)' : 'transparent',
-                    color: active ? '#fff' : 'var(--text-secondary)',
-                  }}>
-                  {tabLabel[tab]}
-                  {count > 0 && (
-                    <span className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold leading-none"
-                      style={{
-                        backgroundColor: active ? 'rgba(255,255,255,0.25)' : 'var(--bg-muted)',
-                        color: active ? '#fff' : 'var(--text-muted)',
-                      }}>
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Content */}
-          <div className="p-3">
-            {bacLoading ? (
-              <div className="flex items-center justify-center py-6">
-                <RefreshCw className="h-4 w-4 animate-spin" style={{ color: 'var(--text-muted)' }} />
-                <span className="ml-2 text-sm" style={{ color: 'var(--text-muted)' }}>Loading action items…</span>
-              </div>
-            ) : bacError ? (
-              <div className="flex items-center justify-between rounded-lg px-4 py-3"
-                style={{ backgroundColor: 'var(--state-error-soft)' }}>
-                <span className="text-sm" style={{ color: 'var(--state-error)' }}>Unable to load action items.</span>
-                <button onClick={() => void loadBac()}
-                  className="text-xs underline" style={{ color: 'var(--state-error)' }}>Retry</button>
-              </div>
-            ) : (
-              <>
-                {/* Approvals tab — from workspace pending approval counts */}
-                {actionTab === 'approvals' && (
-                  approvalWorkspaces.length === 0 ? (
-                    <div className="flex items-center gap-2 py-4">
-                      <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--state-success)' }} />
-                      <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        No task approval requests pending.
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {approvalWorkspaces.slice(0, 6).map((ws) => (
-                        <div key={ws.id}
-                          className="flex items-center gap-3 rounded-lg px-3 py-2"
-                          style={{ backgroundColor: 'var(--accent-soft)', border: '1px solid var(--accent-primary)20' }}>
-                          <Lock className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent-primary)' }} />
-                          <div className="flex-1 min-w-0">
-                            <span className="text-sm font-medium" style={{ color: 'var(--text-primary)' }}>
-                              {ws.pendingApprovalTasks} task{ws.pendingApprovalTasks !== 1 ? 's' : ''} pending approval
-                            </span>
-                            <span className="ml-2 text-xs" style={{ color: 'var(--text-muted)' }}>{ws.name}</span>
-                          </div>
-                          <Link href={`/workspaces/${ws.id}`}
-                            className="shrink-0 text-xs font-medium flex items-center gap-0.5"
-                            style={{ color: 'var(--accent-primary)' }}>
-                            Review <ChevronRight className="h-3 w-3" />
-                          </Link>
-                        </div>
-                      ))}
-                      {approvalWorkspaces.length > 6 && (
-                        <Link href="/action-center"
-                          className="flex items-center justify-center gap-1 rounded-lg py-2 text-xs font-medium"
-                          style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-primary)' }}>
-                          +{approvalWorkspaces.length - 6} more in Full Action Center <ChevronRight className="h-3 w-3" />
-                        </Link>
-                      )}
-                    </div>
-                  )
-                )}
-
-                {/* All other tabs — BAC items */}
-                {actionTab !== 'approvals' && (
-                  visibleBacItems.length === 0 ? (
-                    <div className="flex items-center gap-2 py-4">
-                      <CheckCircle2 className="h-4 w-4" style={{ color: 'var(--state-success)' }} />
-                      <span className="text-sm" style={{ color: 'var(--text-secondary)' }}>
-                        {actionTab === 'all'
-                          ? "You're all caught up. No business actions require attention."
-                          : `No ${tabLabel[actionTab].toLowerCase()} actions require attention.`}
-                      </span>
-                    </div>
-                  ) : (
-                    <div className="flex flex-col gap-1.5">
-                      {visibleBacItems.slice(0, 6).map((item) => {
-                        const { color, bg } = ruleColorVars(item.ruleKey);
-                        const link = actionLink(item);
-                        return (
-                          <div key={item.id}
-                            className="flex items-center gap-3 rounded-lg px-3 py-2"
-                            style={{ backgroundColor: bg, border: `1px solid ${color}20` }}>
-                            <span className="shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium whitespace-nowrap"
-                              style={{ color }}>
-                              {RULE_LABELS[item.ruleKey]}
-                            </span>
-                            <div className="flex-1 min-w-0">
-                              <span className="text-sm font-medium truncate block" style={{ color: 'var(--text-primary)' }}>
-                                {item.title}
-                              </span>
-                              {item.reason && (
-                                <span className="text-xs truncate block" style={{ color: 'var(--text-secondary)' }}>
-                                  {item.reason}
-                                </span>
-                              )}
-                            </div>
-                            {item.workspaceName && (
-                              <span className="shrink-0 text-xs hidden sm:block" style={{ color: 'var(--text-muted)' }}>
-                                {item.workspaceName}
-                              </span>
-                            )}
-                            {link ? (
-                              <Link href={link}
-                                className="shrink-0 text-xs font-medium flex items-center gap-0.5"
-                                style={{ color }}>
-                                View <ChevronRight className="h-3 w-3" />
-                              </Link>
-                            ) : (
-                              <span className="shrink-0 w-10" />
-                            )}
-                          </div>
-                        );
-                      })}
-                      {visibleBacItems.length > 6 && (
-                        <Link href="/action-center"
-                          className="flex items-center justify-center gap-1 rounded-lg py-2 text-xs font-medium"
-                          style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--accent-primary)' }}>
-                          +{visibleBacItems.length - 6} more in Full Action Center <ChevronRight className="h-3 w-3" />
-                        </Link>
-                      )}
-                    </div>
-                  )
-                )}
-              </>
-            )}
-          </div>
-        </div>
+        {/* ── 2. Requires Attention ── */}
+        <RequiresAttention rows={workspaceStatusRows} files={attentionFiles} canManage={user?.permissions?.includes('project.update') ?? false} />
 
         {/* ── 3. Workspace Health + My Work ──
              items-start: cards size to their own content, so a short Workspace Health table
@@ -742,7 +559,7 @@ export default function DashboardPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {workspaceStatusRows.map((ws) => (
+                    {wsPreview.map((ws) => (
                       <tr key={ws.id}
                         style={{ borderBottom: '1px solid var(--border-subtle)' }}
                         onMouseEnter={(e) => (e.currentTarget.style.backgroundColor = 'var(--bg-subtle)')}
@@ -804,6 +621,11 @@ export default function DashboardPage() {
                   </tbody>
                 </table>
               </div>
+              {workspaceStatusRows.length > wsPreview.length && (
+                <p className="border-t px-5 py-2.5 text-xs" style={{ borderColor: 'var(--border-default)', color: 'var(--text-muted)' }}>
+                  Showing the {wsPreview.length} most urgent of {workspaceStatusRows.length} active workspaces. <Link href="/workspaces" style={{ color: 'var(--accent-primary)' }}>All workspaces</Link>
+                </p>
+              )}
             </div>
           )}
 
@@ -827,10 +649,10 @@ export default function DashboardPage() {
               {/* Personal stats */}
               <div className="px-5 py-3 border-b grid grid-cols-2 gap-3" style={{ borderColor: 'var(--border-subtle)' }}>
                 {[
-                  { label: 'Assigned to Me', value: myOpenTasks, href: '/tasks', urgent: false },
-                  { label: 'Awaiting My Review', value: myWaitingReview, href: '/tasks?view=waiting-review', urgent: myWaitingReview > 0 },
-                  { label: 'Pending Approvals', value: totalPendingApprovals, href: '#', urgent: totalPendingApprovals > 0 },
-                  { label: 'Overdue (mine)', value: myAssignments.filter((t) => isOverdue(t.dueDate, t.status)).length, href: '/tasks?view=overdue', urgent: true },
+                  { label: 'Assigned to Me', value: myOpenTasks, href: '/tasks?view=my-open', urgent: false },
+                  { label: 'Available for My Review', value: myReviewable, href: '/tasks?view=awaiting-review', urgent: myReviewable > 0 },
+                  { label: 'Approvals Available', value: myApprovable, href: '/tasks?view=pending-approval', urgent: myApprovable > 0 },
+                  { label: 'Overdue (mine)', value: myOverdueCount, href: '/tasks?view=my-overdue', urgent: true },
                 ].map((s) => (
                   <Link key={s.label} href={s.href}
                     className="flex flex-col rounded-lg p-2 transition-colors"
@@ -1036,7 +858,7 @@ export default function DashboardPage() {
         {canReview ? (
           <KpiCard label="Docs Under Review" value={documentSummary.underReview} sub="awaiting your review" icon={FileText} warning={documentSummary.underReview > 0} href="/documents" />
         ) : (
-          <KpiCard label="My Waiting Review" value={taskSummary.waitingReview ?? 0} sub={taskSummary.waitingReview ? 'tasks pending review' : 'none pending'} icon={RefreshCw} warning={(taskSummary.waitingReview ?? 0) > 0} href="/tasks?view=waiting-review" />
+          <KpiCard label="My Waiting Review" value={taskSummary.waitingReview ?? 0} sub={taskSummary.waitingReview ? 'tasks pending review' : 'none pending'} icon={RefreshCw} warning={(taskSummary.waitingReview ?? 0) > 0} href="/tasks?view=awaiting-review" />
         )}
         <KpiCard label="My Open Issues" value={ncrCapaSummary.open + ncrCapaSummary.inProgress} sub={ncrCapaSummary.overdue > 0 ? `${ncrCapaSummary.overdue} overdue` : 'no overdue'} icon={AlertTriangle} urgent={ncrCapaSummary.overdue > 0} href="/ncr-capa" />
         <KpiCard label="Unread Notifications" value={unreadCount} sub="unread messages" icon={Bell} warning={unreadCount > 0} href="/notifications" />

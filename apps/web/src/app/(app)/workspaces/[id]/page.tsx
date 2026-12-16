@@ -27,10 +27,14 @@ function WorkspaceLoading() {
   );
 }
 
-export default function WorkspaceDetailPage({ params }: PageProps) {
+export default async function WorkspaceDetailPage({ params }: PageProps) {
+  // Keyed by workspace id (Unit 69): switching workspaces through the header
+  // selector remounts the client page, so no tasks, filters, expiry review or
+  // overview data from the previous workspace can survive the switch.
+  const { id } = await params;
   return (
     <Suspense fallback={<WorkspaceLoading />}>
-      <WorkspaceDetailClient params={params} />
+      <WorkspaceDetailClient key={id} params={params} />
     </Suspense>
   );
 }

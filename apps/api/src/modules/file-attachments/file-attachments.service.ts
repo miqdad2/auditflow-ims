@@ -675,6 +675,14 @@ export class FileAttachmentsService {
     let expired = 0;
     let notificationsCreated = 0;
 
+    // Names that identify exactly one current file on their task — only those can be matched to
+    // a legacy (pre file-specific) notification, which named the file in its message.
+    const nameCount = new Map<string, number>();
+    for (const f of files) {
+      const k = `${f.entityId}\u0000${f.displayName ?? f.originalFileName}`;
+      nameCount.set(k, (nameCount.get(k) ?? 0) + 1);
+    }
+
     for (const file of files) {
       if (!file.expiryDate) continue;
       const expiry     = new Date(file.expiryDate);
@@ -709,6 +717,10 @@ export class FileAttachmentsService {
               entityType: 'TASK',
               entityId:   file.entityId,
               workspaceId: task?.workspaceId ?? undefined,
+              // File-granular: the link opens the task with THIS attachment highlighted, and
+              // dedup is per file (two expired files on one task → two notifications).
+              deepLinkExtra: { fileId: file.id },
+              ...(nameCount.get(`${file.entityId}\u0000${name}`) === 1 ? { legacyMessagePrefix: `File "${name}" ` } : {}),
             });
             notificationsCreated++;
           } catch { /* ignore notification failures */ }

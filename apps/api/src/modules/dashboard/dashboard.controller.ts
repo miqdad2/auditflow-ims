@@ -1,10 +1,10 @@
-import { Controller, Get, UseGuards, ForbiddenException } from '@nestjs/common';
+import { Controller, Get, Query, UseGuards, ForbiddenException, BadRequestException } from '@nestjs/common';
 import { JwtAuthGuard } from '../../common/jwt-auth.guard';
 import { PermissionsGuard } from '../../common/permissions.guard';
 import { RequirePermissions } from '../../common/require-permissions.decorator';
 import { CurrentUser } from '../../common/current-user.decorator';
 import {
-  extractUserRoles,
+  extractUserRoles, extractUserPermissions,
 } from '../../common/permissions.guard';
 import { DashboardService } from './dashboard.service';
 
@@ -15,10 +15,12 @@ export class DashboardController {
 
   @Get('overview')
   @RequirePermissions('project.read')
-  getOverview(@CurrentUser() user: Record<string, unknown>) {
+  getOverview(@CurrentUser() user: Record<string, unknown>, @Query('workspaceId') workspaceId?: string) {
     const roles  = extractUserRoles(user);
     const deptId = (user.departmentId as string | null) ?? null;
-    return this.svc.getOverview(user.id as string, roles, deptId);
+    // Optional workspace scope (Super User dashboard). Access is checked in the service.
+    if (workspaceId !== undefined && !/^[A-Za-z0-9_-]{1,64}$/.test(workspaceId)) throw new BadRequestException('Invalid workspace');
+    return this.svc.getOverview(user.id as string, roles, deptId, workspaceId || undefined, extractUserPermissions(user));
   }
 
   /**
