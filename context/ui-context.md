@@ -294,6 +294,32 @@ Approved reference: RECAFCO-Super-User-Dashboard. Component: `SuperAdminDashboar
 - Row 3: Workspace health (workspace icon by name, status pill, metric columns, last updated date + time, chevron; "All workspaces →"; truncation note when more workspaces exist).
 - Row 4: tabbed card "Business activity | Notifications n" (red underline on the active tab; "View all →" per tab); activity rows = avatar, **actor** + phrase + "in {workspace}", item chips (×n), relative time, chevron.
 
+### Attachment renewal modal (Unit 83)
+
+File: `features/file-attachments/renewal-modal.tsx`, opened by the renewal (↻) button on an attachment card (task drawer and the legacy list). It replaces the inline renewal form, which appeared at the top of the Attachments section.
+
+- **Placement and size:** centered dialog rendered into `document.body` (portal) at `z-[60]`, above the task drawer (`z-[45]`). Backdrop `rgba(16,24,40,0.5)`, 560px max width, 14px radius, max height = viewport − 24/48px with a scrolling body. On phones the footer buttons stack.
+- **Content:**
+  - header: red-tinted ↻ icon, "Upload renewal", original name and a close icon;
+  - "Current file" box: file name, validity, expiry status chip;
+  - info line "The existing file will be preserved in renewal history.";
+  - fields: display name (optional), validity period, reminder before expiry;
+  - drop zone / file picker, then the selected file name and size;
+  - progress bar and inline error;
+  - footer: Cancel, then the red "Upload renewal" button.
+- **Defaults are inherited from the file:**
+  - a standard validity period is copied as is;
+  - a legacy "Custom" validity gets the nearest standard period ("Suggested from the previous validity"), never "No Expiry". The user must tick "I confirm the renewed file's validity: …" before uploading, and changing the period clears that confirmation;
+  - the reminder setting is copied. A legacy 15/30/60/90 value is offered as "Keep current" and sent as is. A file with no reminder setting defaults to "Keep current (30 days before)" and is sent without a reminder value, so it keeps the monitor's 30-day window instead of being reduced to 14;
+  - the old expiry date is never reused; the server calculates the new one from today.
+- **Upload behaviour:**
+  - the Upload button stays disabled until an allowed file is chosen (and, for legacy validity, the confirmation is ticked);
+  - the upload runs over XHR with a progress bar, and duplicate submissions are blocked;
+  - during an upload, Escape, the backdrop, Close and Cancel do nothing, and focus stays in the dialog;
+  - errors appear inside the modal and the chosen file is kept for a retry.
+- **After success:** the modal closes, a toast confirms the renewal, and the renewed file takes the old card's place in the list, so the drawer keeps its position. Focus moves to the renewed card. Dismissing the modal returns focus to the ↻ button.
+- **Renewal history:** a file's history is its chain of `renewedFromId` predecessors. The old matching showed a renewed file's old version under every never-renewed card.
+
 ### Header notification center (Unit 81)
 
 File: `features/notifications/notification-bell.tsx`, rendered by `components/app-header.tsx` on every authenticated page, between the page's header-slot controls (e.g. Refresh) and the profile menu.

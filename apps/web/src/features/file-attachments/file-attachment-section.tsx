@@ -9,6 +9,8 @@ import {
 import { FileTypeIcon } from '@/components/file-type-icon';
 import { apiGet, apiPatchAuth } from '@/lib/api';
 import { useAuth } from '@/lib/auth-context';
+import { useToast } from '@/lib/toast-provider';
+import { RenewalModal } from './renewal-modal';
 import type { FileAttachment, DocumentValidityPeriod } from './types';
 import { formatFileSize, getExpiryStatus, NEW_UPLOAD_VALIDITY_OPTIONS, VALIDITY_PERIOD_LABELS } from './types';
 
@@ -74,8 +76,8 @@ export function FileAttachmentSection({
   variant = 'default', highlightId, onChanged, onOpenDocuments,
 }: Props) {
   const { token, user } = useAuth();
+  const { showToast } = useToast();
   const fileRef     = useRef<HTMLInputElement>(null);
-  const renewRef    = useRef<HTMLInputElement>(null);
 
   const [attachments, setAttachments] = useState<FileAttachment[]>([]);
   const [loading, setLoading]         = useState(true);
@@ -91,11 +93,19 @@ export function FileAttachmentSection({
   const [pendingFile, setPendingFile]       = useState<File | null>(null);
   const [expiryForm, setExpiryForm]         = useState<ExpiryForm>({ ...BLANK_EXPIRY });
 
-  // Renewal state
-  const [renewingId, setRenewingId]           = useState<string | null>(null);
-  const [renewForm, setRenewForm]             = useState<ExpiryForm>({ ...BLANK_EXPIRY });
-  const [renewUploading, setRenewUploading]   = useState(false);
-  const [renewError, setRenewError]           = useState('');
+  // Renewal (Unit 83): centered modal; the trigger button receives focus back on dismissal.
+  const [renewTarget, setRenewTarget] = useState<{ att: FileAttachment; trigger: HTMLElement | null } | null>(null);
+  /** Renewed file whose card receives focus once the updated list has rendered. */
+  const focusAfterRenewRef = useRef<string | null>(null);
+  useEffect(() => {
+    const id = focusAfterRenewRef.current;
+    if (!id) return;
+    const card = document.querySelector<HTMLElement>(`[data-attachment-id="${id}"]`);
+    if (!card) return;
+    focusAfterRenewRef.current = null;
+    const target = card.querySelector<HTMLElement>('[data-renew-button]') ?? card.querySelector<HTMLElement>('button');
+    target?.focus({ preventScroll: true });
+  }, [attachments]);
 
   // History expand state per attachment
   const [expandedHistory, setExpandedHistory] = useState<Set<string>>(new Set());
@@ -249,49 +259,31 @@ export function FileAttachmentSection({
 
   // ── Renewal ────────────────────────────────────────────────────────────────
 
-  function handlePickRenewFile(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    if (renewRef.current) renewRef.current.value = '';
-    void doRenew(file);
+  function openRenewal(att: FileAttachment, trigger: HTMLElement | null) {
+    setActionError('');
+    setRenewTarget({ att, trigger });
   }
 
-  async function doRenew(file: File) {
-    if (!renewingId) return;
-    setRenewUploading(true); setRenewError('');
-    try {
-      const fd = new FormData();
-      fd.append('file', file);
-      if (renewForm.displayName) fd.append('displayName', renewForm.displayName);
-      fd.append('validityPeriod', renewForm.validityPeriod);
-      if (renewForm.validityPeriod !== 'NONE') {
-        fd.append('reminderDays', String(renewForm.reminderDays));
+  /**
+   * Successful renewal: the renewed file takes the old card's place in the list (the old file
+   * becomes its renewal history), so the drawer keeps its scroll position and the user stays at
+   * the card they renewed. Focus moves to the new card's controls without scrolling.
+   */
+  function handleRenewed(newAtt: FileAttachment) {
+    const oldId = renewTarget?.att.id;
+    setRenewTarget(null);
+    setAttachments((prev) => {
+      const out: FileAttachment[] = [];
+      let placed = false;
+      for (const a of prev) {
+        if (a.id === oldId) { out.push(newAtt, { ...a, isSuperseded: true }); placed = true; }
+        else out.push(a);
       }
-      if (renewForm.notes) fd.append('notes', renewForm.notes);
-
-      const res = await fetch(`${API_URL}/attachments/${renewingId}/renew`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-        body: fd,
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({})) as { message?: string };
-        throw new Error(err.message ?? 'Renewal failed');
-      }
-      const newAtt = await res.json() as FileAttachment;
-      // Mark old as superseded in local state, add new
-      setAttachments((prev) => [
-        newAtt,
-        ...prev.map((a) => a.id === renewingId ? { ...a, isSuperseded: true } : a),
-      ]);
-      setRenewingId(null);
-      setRenewForm({ ...BLANK_EXPIRY });
-      onChanged?.();
-    } catch (err: unknown) {
-      setRenewError(err instanceof Error ? err.message : 'Renewal failed');
-    } finally {
-      setRenewUploading(false);
-    }
+      return placed ? out : [newAtt, ...out];
+    });
+    showToast(`Renewal uploaded: "${newAtt.displayName?.trim() || newAtt.originalFileName}". The previous file is kept in renewal history.`, 'success');
+    focusAfterRenewRef.current = newAtt.id;
+    onChanged?.();
   }
 
   function toggleHistory(id: string) {
@@ -363,11 +355,32 @@ export function FileAttachmentSection({
   const activeFiles    = attachments.filter((a) => !a.isSuperseded);
   const supersededFiles = attachments.filter((a) => a.isSuperseded);
 
+  // Renewal lineage (Unit 83 fix): a renewal stores renewedFromId = the file it replaced, so a
+  // current file's history is the chain reached by following renewedFromId. The previous
+  // matching compared renewedFromId values directly; for never-renewed files both are null, so a
+  // renewed file's old version appeared under every unrelated card on the task (and the real
+  // predecessor was not matched at all).
+  const byId = new Map(attachments.map((a) => [a.id, a]));
+  const historyOf = (att: FileAttachment): FileAttachment[] => {
+    const out: FileAttachment[] = [];
+    const seenIds = new Set<string>();
+    let id = att.renewedFromId ?? null;
+    while (id && !seenIds.has(id)) {
+      seenIds.add(id);
+      const prev = byId.get(id);
+      if (!prev) break;
+      if (prev.isSuperseded) out.push(prev);
+      id = prev.renewedFromId ?? null;
+    }
+    return out;
+  };
+  const currentFileOf = (superseded: FileAttachment) => activeFiles.find((a) => historyOf(a).some((h) => h.id === superseded.id));
+
   // ── Highlight + scroll the deep-linked attachment (expiry review / report / dashboard links) ──
   // A renewed (superseded) target lives in its current file's history, which starts open.
   const hiTarget = highlightId ? attachments.find((a) => a.id === highlightId) : undefined;
   const autoOpenHistoryId = hiTarget?.isSuperseded
-    ? attachments.find((a) => !a.isSuperseded && (hiTarget.renewedFromId === a.renewedFromId || hiTarget.renewedFromId === a.id))?.id ?? null
+    ? currentFileOf(hiTarget)?.id ?? null
     : null;
   /** XOR with the user's toggles so the auto-opened history can still be collapsed. */
   const isHistoryOpen = (id: string) => expandedHistory.has(id) !== (autoOpenHistoryId === id);
@@ -525,8 +538,6 @@ export function FileAttachmentSection({
           )}
           <input ref={fileRef} type="file" className="hidden" aria-hidden tabIndex={-1}
             accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.txt,.csv" onChange={handlePickFile} />
-          <input ref={renewRef} type="file" className="hidden" aria-hidden tabIndex={-1}
-            accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.txt,.csv" onChange={handlePickRenewFile} />
         </div>
         {onOpenDocuments && (
           <p className="mt-[4px] text-[13.5px] text-[var(--dash-text-secondary)]">
@@ -603,53 +614,6 @@ export function FileAttachmentSection({
             </form>
           )}
 
-          {/* Renewal form — existing POST /attachments/:id/renew; the old file is kept as history */}
-          {renewingId && (() => {
-            const target = attachments.find((a) => a.id === renewingId);
-            return (
-              <div className={FORM_BOX} role="group" aria-label="Upload renewal">
-                <div className="mb-[4px] flex items-center gap-[8px]">
-                  <RefreshCw aria-hidden className="h-[16px] w-[16px] text-[var(--dash-text-label)]" />
-                  <p className="min-w-0 flex-1 text-[14px] font-semibold text-[var(--dash-text)]">
-                    Upload renewal{target ? <span className="font-normal text-[var(--dash-text-secondary)]"> for {target.displayName ?? target.originalFileName}</span> : null}
-                  </p>
-                  <button type="button" onClick={() => { setRenewingId(null); setRenewError(''); }} aria-label="Cancel renewal" className={ICON_BTN}><X className="h-[16px] w-[16px]" /></button>
-                </div>
-                <p className="mb-[10px] text-[12.5px] text-[var(--dash-text-secondary)]">The current file is kept as history and marked as renewed.</p>
-                <div className="flex flex-col gap-[10px]">
-                  <div>
-                    <label className={LABEL} htmlFor={`renew-name-${entityId}`}>Display name (optional)</label>
-                    <input id={`renew-name-${entityId}`} type="text" value={renewForm.displayName}
-                      onChange={(e) => setRenewForm((f) => ({ ...f, displayName: e.target.value }))}
-                      placeholder="Name for renewed file" className={FIELD} />
-                  </div>
-                  <div>
-                    <label className={LABEL} htmlFor={`renew-validity-${entityId}`}>Validity period</label>
-                    <select id={`renew-validity-${entityId}`} value={renewForm.validityPeriod}
-                      onChange={(e) => setRenewForm((f) => ({ ...f, validityPeriod: e.target.value as DocumentValidityPeriod }))}
-                      className={`${FIELD} cursor-pointer`}>
-                      {NEW_UPLOAD_VALIDITY_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                    </select>
-                  </div>
-                  {renewForm.validityPeriod !== 'NONE' && (
-                    <div>
-                      <span className={LABEL}>Remind before expiry</span>
-                      {reminderRadios(`renewReminder-${entityId}`, renewForm.reminderDays, (v) => setRenewForm((f) => ({ ...f, reminderDays: v })))}
-                    </div>
-                  )}
-                  {renewError && <p role="alert" className="text-[13px] text-[var(--dash-red-text)]">{renewError}</p>}
-                  <div className="flex justify-end gap-[8px]">
-                    <button type="button" onClick={() => { setRenewingId(null); setRenewError(''); }} className={SECONDARY}>Cancel</button>
-                    <button type="button" disabled={renewUploading} onClick={() => renewRef.current?.click()} className={PRIMARY}>
-                      {renewUploading ? <Loader2 className="h-[14px] w-[14px] animate-spin" /> : <UploadCloud className="h-[15px] w-[15px]" />}
-                      {renewUploading ? 'Uploading…' : 'Choose renewal file'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()}
-
           {/* Attachment cards — one card per attachment (file-granular, never grouped per task) */}
           {loading ? (
             <div aria-busy="true" aria-label="Loading attachments" className="flex flex-col gap-[10px]">
@@ -680,7 +644,7 @@ export function FileAttachmentSection({
                 const canDel   = isEntityLocked ? isElevated : (canDelete || isOwner);
                 const canEdit  = showExpiryTracking && (isElevated || isOwner);
                 const canRenew = showExpiryTracking && !att.isSuperseded && !!att.expiryDate && (isOwner || isElevated);
-                const history  = supersededFiles.filter((s) => s.renewedFromId === att.renewedFromId || s.renewedFromId === att.id);
+                const history  = historyOf(att);
                 // The real file name (with extension) unless a distinct display name was given.
                 const stem     = att.originalFileName.replace(/\.[^.]+$/, '');
                 const name     = att.displayName?.trim() && att.displayName.trim() !== stem && att.displayName.trim() !== att.originalFileName
@@ -709,8 +673,8 @@ export function FileAttachmentSection({
                               </button>
                             )}
                             {canRenew && (
-                              <button type="button" onClick={() => { setRenewingId(att.id); setRenewForm({ ...BLANK_EXPIRY }); setRenewError(''); }}
-                                title="Upload renewal" aria-label={`Upload renewal for ${name}`} className={ICON_BTN}>
+                              <button type="button" data-renew-button onClick={(e) => openRenewal(att, e.currentTarget)}
+                                title="Upload renewal" aria-label={`Upload renewal for ${name}`} aria-haspopup="dialog" className={ICON_BTN}>
                                 <RefreshCw className="h-[16px] w-[16px]" strokeWidth={1.8} />
                               </button>
                             )}
@@ -788,7 +752,7 @@ export function FileAttachmentSection({
 
               {/* Renewed files whose current version is not in this list — kept visible as history */}
               {supersededFiles
-                .filter((s) => !activeFiles.some((a) => s.renewedFromId === a.id || s.renewedFromId === a.renewedFromId))
+                .filter((s) => !currentFileOf(s))
                 .map((att) => (
                   <li key={att.id} id={`attachment-${att.id}`} aria-current={highlightId === att.id ? 'true' : undefined}
                     className={`flex items-center gap-[12px] rounded-[11px] border bg-[var(--dash-table-head)] px-[14px] py-[10px] ${highlightId === att.id ? 'border-[var(--dash-accent)]' : 'border-[#DDE0E5]'}`}>
@@ -806,6 +770,16 @@ export function FileAttachmentSection({
             </ul>
           )}
         </div>
+        {renewTarget && token && (
+          <RenewalModal
+            key={renewTarget.att.id}
+            attachment={renewTarget.att}
+            token={token}
+            returnFocusTo={renewTarget.trigger}
+            onClose={() => setRenewTarget(null)}
+            onRenewed={handleRenewed}
+          />
+        )}
       </section>
     );
   }
@@ -837,11 +811,6 @@ export function FileAttachmentSection({
           ref={fileRef} type="file" className="hidden"
           accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.txt,.csv"
           onChange={handlePickFile}
-        />
-        <input
-          ref={renewRef} type="file" className="hidden"
-          accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.jpg,.jpeg,.png,.txt,.csv"
-          onChange={handlePickRenewFile}
         />
       </div>
 
@@ -954,75 +923,6 @@ export function FileAttachmentSection({
         </div>
       )}
 
-      {/* ── Renewal form ─────────────────────────────────────────────────── */}
-      {renewingId && (
-        <div className="mb-3 rounded-lg border p-3"
-          style={{ borderColor: 'var(--state-warning)', backgroundColor: 'var(--state-warning-soft)' }}>
-          <div className="mb-2 flex items-center justify-between">
-            <div className="flex items-center gap-1.5">
-              <RefreshCw className="h-3.5 w-3.5" style={{ color: 'var(--state-warning)' }} />
-              <p className="text-xs font-medium" style={{ color: 'var(--state-warning)' }}>Upload Renewal</p>
-            </div>
-            <button type="button" onClick={() => { setRenewingId(null); setRenewError(''); }}
-              style={{ color: 'var(--text-muted)' }}><X className="h-3.5 w-3.5" /></button>
-          </div>
-          <p className="text-[10px] mb-2" style={{ color: 'var(--text-muted)' }}>
-            The old file will be kept as history and marked as renewed.
-          </p>
-          <div className="flex flex-col gap-2">
-            <div>
-              <label className="mb-0.5 block text-[10px] font-medium" style={{ color: 'var(--text-secondary)' }}>Display Name (optional)</label>
-              <input type="text" value={renewForm.displayName}
-                onChange={(e) => setRenewForm((f) => ({ ...f, displayName: e.target.value }))}
-                placeholder="Name for renewed file"
-                className="w-full rounded-md border px-2 py-1 text-xs"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }} />
-            </div>
-            <div>
-              <label className="mb-0.5 block text-[10px] font-medium" style={{ color: 'var(--text-secondary)' }}>Validity Period</label>
-              <select
-                value={renewForm.validityPeriod}
-                onChange={(e) => setRenewForm((f) => ({ ...f, validityPeriod: e.target.value as DocumentValidityPeriod }))}
-                className="w-full rounded-md border px-2 py-1 text-xs cursor-pointer"
-                style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--bg-surface)', color: 'var(--text-primary)' }}
-              >
-                {NEW_UPLOAD_VALIDITY_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>{o.label}</option>
-                ))}
-              </select>
-            </div>
-            {renewForm.validityPeriod !== 'NONE' && (
-              <div className="pl-4">
-                <label className="mb-0.5 block text-[10px] font-medium" style={{ color: 'var(--text-secondary)' }}>Remind Before Expiry</label>
-                <div className="flex gap-3 mt-1">
-                  {REMINDER_OPTIONS.map((o) => (
-                    <label key={o.value} className="flex items-center gap-1.5 cursor-pointer text-xs" style={{ color: 'var(--text-secondary)' }}>
-                      <input
-                        type="radio"
-                        name="renewReminder"
-                        value={o.value}
-                        checked={renewForm.reminderDays === o.value}
-                        onChange={() => setRenewForm((f) => ({ ...f, reminderDays: o.value }))}
-                        className="accent-blue-600"
-                      />
-                      {o.label}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            {renewError && <p className="text-xs" style={{ color: 'var(--state-error)' }}>{renewError}</p>}
-            <button type="button" disabled={renewUploading}
-              onClick={() => renewRef.current?.click()}
-              className="flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium text-white disabled:opacity-60 self-start"
-              style={{ backgroundColor: 'var(--state-warning)' }}>
-              {renewUploading ? <Loader2 className="h-3 w-3 animate-spin" /> : <UploadCloud className="h-3 w-3" />}
-              {renewUploading ? 'Uploading…' : 'Pick Renewal File'}
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* ── File list ─────────────────────────────────────────────────────── */}
       {loading ? (
         <div className="flex justify-center py-2">
@@ -1043,11 +943,7 @@ export function FileAttachmentSection({
             const canDel   = isEntityLocked ? isElevated : (canDelete || isOwner);
             const expInfo  = showExpiryTracking ? getExpiryStatus(att) : null;
             const canRenew = showExpiryTracking && !att.isSuperseded && att.expiryDate && (isOwner || isElevated);
-            const history  = supersededFiles.filter((s) => {
-              // A file is "history" for this active file if it's in the same renewal chain
-              const renewalOf = s.renewedFromId;
-              return renewalOf === att.renewedFromId || renewalOf === att.id;
-            });
+            const history  = historyOf(att);
             const hasHistory = history.length > 0;
 
             return (
@@ -1131,7 +1027,8 @@ export function FileAttachmentSection({
                     )}
                     {/* Renewal */}
                     {canRenew && (
-                      <button onClick={() => { setRenewingId(att.id); setRenewForm({ ...BLANK_EXPIRY }); }}
+                      <button type="button" data-renew-button onClick={(e) => openRenewal(att, e.currentTarget)}
+                        aria-haspopup="dialog" aria-label={`Upload renewal for ${att.displayName ?? att.originalFileName}`}
                         className="p-1 rounded" title="Upload Renewal"
                         style={{ color: 'var(--text-muted)' }}
                         onMouseEnter={(e) => (e.currentTarget.style.color = 'var(--state-warning)')}
@@ -1300,9 +1197,7 @@ export function FileAttachmentSection({
 
           {/* Orphan superseded files (no parent found in activeFiles) */}
           {supersededFiles
-            .filter((s) => !activeFiles.some((a) =>
-              s.renewedFromId === a.id || s.renewedFromId === a.renewedFromId,
-            ))
+            .filter((s) => !currentFileOf(s))
             .map((att) => (
               <li key={att.id}
                 className="flex items-center gap-2 rounded-lg px-2.5 py-2"
@@ -1324,6 +1219,16 @@ export function FileAttachmentSection({
               </li>
             ))}
         </ul>
+      )}
+      {renewTarget && token && (
+        <RenewalModal
+          key={renewTarget.att.id}
+          attachment={renewTarget.att}
+          token={token}
+          returnFocusTo={renewTarget.trigger}
+          onClose={() => setRenewTarget(null)}
+          onRenewed={handleRenewed}
+        />
       )}
     </div>
   );
