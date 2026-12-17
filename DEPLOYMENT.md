@@ -22,6 +22,14 @@ See `README.md` for full local setup instructions.
 
 ## Company Server Deployment
 
+> **Current production layout:**
+> - Deployed commit `e938e37`, served from `C:\AuditFlow_IMS\releases\e938e37`. Never modify this folder; it is the rollback target.
+> - The original repository remains at `C:\AuditFlow_IMS\app\auditflow-ims`. It is used only to read the GitHub origin URL.
+> - Each release goes into a new sibling folder `C:\AuditFlow_IMS\releases\<commit>`, copies the production `.env` files, keeps the shared upload folder, and switches only the `auditflow-api` / `auditflow-web` PM2 processes. `scripts\pm2-dump-compare.ps1` proves that the PM2 startup list changed for AuditFlow only.
+> - Update only AuditFlow's daily backup task paths.
+> - Follow [docs/deployment/release-procedure-current.md](docs/deployment/release-procedure-current.md).
+> - Never restart all PM2 processes, Node, PostgreSQL, Caddy or the VM, and never touch FMP, MMS, HRMS or Factory Performance.
+
 When moving from local to company server (Windows or Linux):
 
 ### Prerequisites on Server
@@ -118,6 +126,10 @@ pm2 logs auditflow-api     # View API logs
 pm2 restart auditflow-api  # Restart API
 pm2 stop auditflow-web     # Stop frontend
 ```
+
+### Automatic expiry monitoring (Unit 81)
+
+The API scans task-file and controlled-document expiry dates by itself: once about 20 seconds after it starts (catch-up) and then every hour. Reminders follow each file's own setting ("remind 7 / 14 days before"): within that window the 30/14/7/1-day milestones are sent, then Expired. Files without a setting use the 30-day window. No scheduled task, cron job or logged-in user is needed. Optional settings in `apps/api/.env`: `EXPIRY_MONITOR_INTERVAL_MINUTES` (default 60; `0` disables) and `EXPIRY_MONITOR_STARTUP_DELAY_SECONDS` (default 20). Each run logs one line, e.g. `[ExpiryMonitor] Expiry scan (interval): 120 files, 4 documents, 6 expiring, 3 expired, 9 sent, 41 already sent, 0 failures` — check with `pm2 logs auditflow-api --nostream --lines 200`. Before switching a release, run `node dist/scripts/expiry-dry-run.js` in the new release's `apps\api`. It runs the real rules over a read-only database connection, prints exactly how many reminders the first scan will send (by milestone, record type and recipient role), and writes nothing. For a read-only check run `scripts\diagnose-notifications.ps1` (defaults to the active release `C:\AuditFlow_IMS\releases\e938e37`; `-AppDir` for another folder). It reports which folder PM2 runs, the resolved upload folder, notification/expiry counts and duplicates, and never prints credentials or PM2 environment variables.
 
 ### Nginx Reverse Proxy (Optional)
 

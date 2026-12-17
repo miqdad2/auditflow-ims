@@ -41,11 +41,12 @@ The login page follows an approved two-panel reference and is intentionally the 
 
 - Files: `apps/web/src/app/(auth)/login/page.tsx` + `login.module.css` (all styles scoped; login palette in `--login-*` custom properties on the page root — do not move these into `globals.css`).
 - Hero photo: tablet showing the RECAFCO "Internal audit" checklist (replaced the binder photo 2026-12-15; same file path, same 1145×1374 size), centred crop (`object-position: 50% 50%`).
-- Desktop: two-column grid; photo column = min(53vw, 0.88 × viewport height + 40px) so the photo is never cropped under the branding on wide/short screens; spare width goes to the form side (form column centred, width clamp(480px, 58vh, 660px)). Left: hero photo (`/images/auditflow-login-hero.webp`) in a 20px-inset, 28px-radius panel with white text branding bottom-left (red accent bar, **AuditFlow** ISO, *Internal ISO Audit System*). Right: uncarded, left-aligned form column (max 576px), copyright centered under the column.
+- Desktop: two-column grid; photo column = min(53vw, 0.88 × viewport height + 40px) so the photo is never cropped under the branding on wide/short screens; spare width goes to the form side (form column centred, width clamp(480px, 58vh, 660px)). Left: hero photo (`/images/auditflow-login-hero.webp`) in a 20px-inset, 28px-radius panel with white text branding bottom-left (red accent bar, **AuditFlow** ISO, *RECAFCO Internal ISO Audit System*). The subtitle size is tied to the title (`--hero-title-size` × 0.385, nowrap), so it always fits within the "AuditFlow ISO" width (~98%). Right: uncarded, left-aligned form column (max 576px), no logo above "Sign in" (removed 2026-12-17; the form is vertically centred), copyright centered under the column.
 - Brand red for the login CTA: `#E10112` (hover `#C4000F`). Inputs: white, 1px `#9C9FA8` border, 8px radius, red focus ring.
 - Font: Inter variable (self-hosted `/fonts/inter/`, OFL), registered as a login-only family so the app's global font is unchanged.
 - Sizing uses `clamp(min, vh, max)` so the page fits one screen from 1280×720 to 1920×1080 without scrolling.
-- ≤900px: stacked layout — compact photo banner (no overlay text; it collides with the photo's printed title) and a centered form.
+- ≤900px: stacked layout — compact photo banner (no overlay text; it collides with the photo's printed title) and a centered form, which starts with a text brand block (red left rule, **AuditFlow** ISO + "RECAFCO Internal ISO Audit System") so the identity stays visible on tablets and phones.
+- Copyright "© <year> RECAFCO": the year comes from the browser at runtime (`useSyncExternalStore`, null server snapshot), so the prerendered build never freezes a year and hydration never mismatches.
 - No language switcher (phase 1 is English-only), no registration, no social login, no extra marketing content.
 
 ## Visual Direction
@@ -200,7 +201,7 @@ One shared component for every role: `apps/web/src/components/app-sidebar.tsx`, 
 - Charcoal `--nav-bg` (#222327), active item RECAFCO red `--nav-active` (#DA1D29) rounded 8px with white text/icon, inactive text `--nav-text` (#E1E3E8) / icons `--nav-icon` (#C4C6CD), hover `--nav-hover`, dividers/tree lines `--nav-divider`. Never reuse the legacy teal `--sidebar-*` tokens for the sidebar — other pages still use them for avatars/accents.
 - Brand: official logo in a 56×50 white rounded box + "AuditFlow ISO" 20px bold white. Width 264px desktop; 76px icon rail when collapsed (persisted in localStorage, labels via `title`/`aria-label`); below 1024px an overlay drawer (`min(300px, 85vw)`) opened from the header button, closed on navigation/backdrop/close button.
 - Rows 46px, 15px Inter (500 inactive / 600 active), 19px Lucide outline icons.
-- Order for every role (Unit 77; items a role cannot access are simply absent): Dashboard, ISO Workspaces, Notifications, Reports → divider → **Admin Settings** group (User Management, Departments, System Health, System Errors) with tree guides. Admins: the group header links to /admin/settings and a separate chevron expands/collapses. Super User: same group titled **Administration** (not a link) with only User Management + Departments. The group auto-expands when a child route is opened; the active child is highlighted red.
+- Order for every role (Unit 77; Notifications removed in Unit 81 — the header bell is the entry point; items a role cannot access are simply absent): Dashboard, ISO Workspaces, Reports → divider → **Admin Settings** group (User Management, Departments, System Health, System Errors) with tree guides. Admins: the group header links to /admin/settings and a separate chevron expands/collapses. Super User: same group titled **Administration** (not a link) with only User Management + Departments. The group auto-expands when a child route is opened; the active child is highlighted red.
 - Unit 69: Tasks, Documents and Issues & Actions (and the restricted-role "My Tasks") are no longer main-navigation items for any role. Their pages and URLs still work (dashboard and notification links); inside a workspace they are the workspace tabs. Do not re-add them to the sidebar.
 - Grouping is presentation only — each item keeps its original role gate (see architecture.md → Sidebar Navigation Grouping).
 - Profile block pinned to the bottom (`--nav-profile`): pink initials avatar, real name, human-readable role (`lib/role-label.ts`: Super Admin / Super User / IT Admin / … / Normal User), chevron opens an upward menu with email + Sign out. The nav list scrolls independently.
@@ -293,11 +294,24 @@ Approved reference: RECAFCO-Super-User-Dashboard. Component: `SuperAdminDashboar
 - Row 3: Workspace health (workspace icon by name, status pill, metric columns, last updated date + time, chevron; "All workspaces →"; truncation note when more workspaces exist).
 - Row 4: tabbed card "Business activity | Notifications n" (red underline on the active tab; "View all →" per tab); activity rows = avatar, **actor** + phrase + "in {workspace}", item chips (×n), relative time, chevron.
 
+### Header notification center (Unit 81)
+
+File: `features/notifications/notification-bell.tsx`, rendered by `components/app-header.tsx` on every authenticated page, between the page's header-slot controls (e.g. Refresh) and the profile menu.
+
+- Bell 36×36 icon button; badge RECAFCO red (`--dash-accent`) with a 2px white ring, hidden at 0, "99+" above 99. Count from the shared `UnreadCountProvider` (never shown while unknown).
+- Dropdown: 420px wide, right-aligned under the bell on ≥640px; fixed full-width (8px inset) under the header on phones; max height min(620px, viewport − header − 24px), body scrolls.
+- Heading "Notifications" + red "N unread" chip; "Mark all as read" (red text, disabled at 0); preferences icon (opens the existing preferences drawer; focus returns to the bell on close).
+- Filters: All / Unread (pill tabs, dark active pill).
+- Groups: Today / Yesterday / Earlier (Kuwait calendar day).
+- Row: category icon in a tinted circle (`TONE` from notification-ui), title (bold when unread), message (2 lines), meta line = expiry chip ("Expired 14 Dec 2026", "1 day left", "N days left"; red ≤7 days, amber otherwise) · workspace name · relative time; red unread dot; unread rows tinted #FFF8F8. Clicking marks the notification read and opens its deep link (exact task file / document / issue).
+- States: skeleton while loading; error ("Notifications could not be loaded" + Retry — never presented as an empty inbox); empty ("No notifications yet" / "You're all caught up" for Unread); "Load older notifications" for paging.
+- Footer: "View all notifications →" opens /notifications (full history page).
+
 ### Notifications (Unit 78)
 
 Files: `app/(app)/notifications/page.tsx`, `features/notifications/{notification-ui.tsx,notification-preferences-drawer.tsx,empty-inbox-illustration.tsx}`. Approved references: RECAFCO-Notifications-Inbox / -Empty / -Preferences.
 
-- Page background #F3F4F6, 30px padding. Header (shared): "Notifications" title; right: Refresh (icon + text, neutral), Preferences (white, 1px #DDE0E5 border, sliders icon), divider, avatar. The header bell is hidden on this page; the sidebar entry carries the unread count (red pill right-aligned; darker translucent pill when the row is active; dot in the collapsed rail; hidden at 0).
+- Page background #F3F4F6, 30px padding. Header (shared): "Notifications" title; right: Refresh (icon + text, neutral), Preferences (white, 1px #DDE0E5 border, sliders icon), divider, avatar. Unit 81: the header bell is shown on this page too and carries the unread count; there is no sidebar entry any more.
 - Toolbar: 50px search "Search notifications" (clear X), "All workspaces" folder select (+ "General (no workspace)"), right-aligned white "Mark all as read" with double-check icon (inbox-wide; tooltip says so).
 - Register: white card, 15px radius, 1px #E0E2E6, faint shadow. Tabs 66px: All · Unread n (gray pill) · Critical n (soft-red pill) | separator | Tasks · Documents · Issues · Expiry · Requests; active = #E51B23 text + 3px underline. Right: sort "Newest first / Oldest first".
 - Day headings 50px on #F5F6F8 (Today / Yesterday / "Monday, 14 December 2026", Kuwait). Rows ~78px grid: unread dot (10px red) | 44px tinted icon square | title (600 when unread) + Critical chip (#FCE7E9 / #C51B28, alert icon) / message (2-line clamp) | folder + workspace (or General / Workspace unavailable) | 12-hour time | action text + arrow (red for critical) | ⋯ menu. Unread rows tinted #FDF6F7. Icon tones: red expired, amber expiring/requests/issues/returned, purple document review, blue tasks, green approvals, slate mentions, gray other.
@@ -681,8 +695,9 @@ For users with `dashboardExperience = EXECUTIVE`, the dashboard uses a simplifie
 Dashboard (→ /executive-dashboard)
 ISO Workspaces
 Reports
-Notifications
 ```
+
+(Unit 81: Notifications is no longer a sidebar item; use the header bell.)
 
 Hidden from Executive sidebar: My Tasks, Admin Settings, System Health, System Errors, User Management, Departments (unless the account also holds a qualifying system-access role).
 

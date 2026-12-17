@@ -124,8 +124,27 @@ export default function NotificationsPage() {
       if (v.order === 'desc') setItems((p) => (p.some((x) => x.id === n.id) ? p : [n, ...p]));
       else if (!v.hasMore) setItems((p) => (p.some((x) => x.id === n.id) ? p : [...p, n])); // oldest-first: only when the end is loaded
     };
+    // Unit 81: read state changed in another tab / the header dropdown — mirror it here.
+    const onReadState = (data: unknown) => {
+      const d = data as { id?: string; all?: boolean; isRead?: boolean };
+      const nowIso = new Date().toISOString();
+      if (d?.all) {
+        setItems((p) => p.map((x) => (x.readAt ? x : { ...x, readAt: nowIso })));
+        setCounts((c) => c && { ...c, unread: 0, criticalUnread: 0 });
+        return;
+      }
+      if (!d?.id || pending.current.has(d.id)) return;
+      setItems((p) => {
+        const hit = p.find((x) => x.id === d.id);
+        if (!hit || !!hit.readAt === !!d.isRead) return p;
+        const delta = d.isRead ? -1 : 1;
+        setCounts((c) => c && { ...c, unread: c.unread + delta, criticalUnread: c.criticalUnread + (hit.critical ? delta : 0) });
+        return p.map((x) => (x.id === d.id ? { ...x, readAt: d.isRead ? nowIso : null } : x));
+      });
+    };
     socket.on('notification.created', handler);
-    return () => { socket.off('notification.created', handler); };
+    socket.on('notification.read_state', onReadState);
+    return () => { socket.off('notification.created', handler); socket.off('notification.read_state', onReadState); };
   }, [socket]);
 
   // ── Read state ──

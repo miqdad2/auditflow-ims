@@ -30,7 +30,6 @@
   --login-text-muted: #5c5c5c;
   --login-input-border: #9c9fa8;
   --login-input-border-hover: #6f7380;
-  --login-logo-border: #d2d4da;
   --login-focus-ring: rgba(225, 1, 18, 0.22);
   --login-error: #b3000e;
   --login-error-soft: #fdecee;
@@ -104,9 +103,14 @@
   background-color: var(--login-red);
 }
 
+.heroBrand {
+  /* Shared by title and subtitle so the subtitle always fits the title's width. */
+  --hero-title-size: clamp(38px, 6.5vh, 74px);
+}
+
 .heroTitle {
   margin: 0;
-  font-size: clamp(38px, 6.5vh, 74px);
+  font-size: var(--hero-title-size);
   line-height: 1.05;
   font-weight: 700;
   letter-spacing: -0.02em;
@@ -117,8 +121,10 @@
 }
 
 .heroSubtitle {
-  margin: clamp(4px, 0.8vh, 8px) 0 0;
-  font-size: clamp(20px, 3.2vh, 37px);
+  margin: clamp(6px, 1vh, 10px) 0 0;
+  /* "RECAFCO Internal ISO Audit System" set to the width of "AuditFlow ISO" (ratio measured in Inter). */
+  font-size: calc(var(--hero-title-size) * var(--hero-subtitle-ratio, 0.385));
+  white-space: nowrap;
   line-height: 1.25;
   font-weight: 400;
   letter-spacing: -0.005em;
@@ -142,28 +148,30 @@
   margin-inline: auto; /* centred in the form side when it has spare width */
 }
 
-.logoBox {
-  position: relative;
-  width: clamp(112px, 15.6vh, 180px);
-  aspect-ratio: 156 / 128;
-  overflow: hidden;
-  border: 1px solid var(--login-logo-border);
-  border-radius: 14px;
-  background-color: var(--login-surface);
+/* Hidden on desktop: the photo panel carries the branding there. */
+.mobileBrand {
+  display: none;
 }
 
-/* The official logo file is a square canvas with generous white margins.
-   `cover` + a slight downward focus trims only the empty white margin so the
-   mark fills the rounded container; the mark itself is never cropped or
-   recoloured. */
-.logoImage {
-  object-fit: cover;
-  object-position: 50% 62%;
-  transform: scale(0.94);
+.mobileBrandTitle {
+  margin: 0;
+  font-size: 26px;
+  line-height: 1.1;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--login-text);
+}
+
+.mobileBrandSubtitle {
+  margin: 4px 0 0;
+  font-size: 14.5px;
+  line-height: 1.3;
+  font-weight: 450;
+  color: var(--login-text-secondary);
 }
 
 .heading {
-  margin: clamp(18px, 3.4vh, 40px) 0 0;
+  margin: 0;
   font-size: clamp(36px, 5.6vh, 64px);
   line-height: 1.1;
   font-weight: 700;
@@ -405,7 +413,7 @@
 
   /* In the compact banner the photo's own printed "Audit Records" title sits
      behind the overlay text, so the overlay branding is dropped here; the
-     logo and heading below carry the identity on small screens. */
+     text brand block (.mobileBrand) and heading below carry the identity. */
   .heroShade,
   .heroBrand {
     display: none;
@@ -421,12 +429,14 @@
     max-width: 520px;
   }
 
-  .logoBox {
-    width: 128px;
+  .mobileBrand {
+    display: block;
+    padding-left: 14px;
+    border-left: 4px solid var(--login-red);
   }
 
   .heading {
-    margin-top: 24px;
+    margin-top: 28px;
     font-size: clamp(32px, 6vw, 44px);
   }
 
@@ -483,13 +493,8 @@
     padding: 28px 20px 24px;
   }
 
-  .logoBox {
-    width: 116px;
-    border-radius: 12px;
-  }
-
   .heading {
-    margin-top: 20px;
+    margin-top: 24px;
   }
 }
 

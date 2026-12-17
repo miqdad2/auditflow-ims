@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, FormEvent } from 'react';
+import { useState, useSyncExternalStore, FormEvent } from 'react';
 import { preload } from 'react-dom';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
@@ -12,9 +12,16 @@ import styles from './login.module.css';
 
 const LOGIN_FONT_URL = '/fonts/inter/inter-latin-wght-normal.woff2';
 const HERO_IMAGE_URL = '/images/auditflow-login-hero.webp';
-// Verified public asset (apps/web/public/recafco-logo.png). The /brand/ folder
-// only contains a .gitkeep, so /brand/recafco-logo.png would 404.
-const LOGO_URL = '/recafco-logo.png';
+const SUBTITLE = 'RECAFCO Internal ISO Audit System';
+
+// Copyright year: the page is prerendered at build time, so a plain
+// new Date() would freeze the build year into the HTML (and mismatch on
+// hydration in a later year). The server snapshot is null on both sides, so
+// hydration always matches; React then immediately re-renders with the
+// browser's current year. No year is hardcoded or baked into the build.
+const noSubscribe = () => () => {};
+const currentYear = () => new Date().getFullYear();
+const noYearOnServer = () => null;
 
 export default function LoginPage() {
   const router   = useRouter();
@@ -28,7 +35,7 @@ export default function LoginPage() {
   const [error, setError]           = useState('');
   const [loading, setLoading]       = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const [logoFailed, setLogoFailed] = useState(false);
+  const year = useSyncExternalStore(noSubscribe, currentYear, noYearOnServer);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -80,7 +87,7 @@ export default function LoginPage() {
             <p className={styles.heroTitle}>
               AuditFlow <span className={styles.heroTitleLight}>ISO</span>
             </p>
-            <p className={styles.heroSubtitle}>Internal ISO Audit System</p>
+            <p className={styles.heroSubtitle}>{SUBTITLE}</p>
           </div>
         </div>
       </div>
@@ -88,25 +95,12 @@ export default function LoginPage() {
       {/* ── Right: sign-in form ────────────────────────────────────────── */}
       <div className={styles.formCell}>
         <div className={styles.formInner}>
-          <div className={styles.logoBox}>
-            {logoFailed ? (
-              <span
-                className="flex h-full w-full items-center justify-center text-lg font-bold"
-                style={{ color: 'var(--login-red)' }}
-              >
-                RECAFCO
-              </span>
-            ) : (
-              <Image
-                src={LOGO_URL}
-                alt="RECAFCO — Since 1976"
-                fill
-                priority
-                sizes="160px"
-                className={styles.logoImage}
-                onError={() => setLogoFailed(true)}
-              />
-            )}
+          {/* Text identity for small screens, where the photo panel's branding is hidden. */}
+          <div className={styles.mobileBrand}>
+            <p className={styles.mobileBrandTitle}>
+              AuditFlow <span className={styles.heroTitleLight}>ISO</span>
+            </p>
+            <p className={styles.mobileBrandSubtitle}>{SUBTITLE}</p>
           </div>
 
           <h1 className={styles.heading}>Sign in</h1>
@@ -199,7 +193,7 @@ export default function LoginPage() {
           </p>
         </div>
 
-        <p className={styles.copyright}>© {new Date().getFullYear()} RECAFCO</p>
+        <p className={styles.copyright}>{year === null ? '\u00a0' : `© ${year} RECAFCO`}</p>
       </div>
     </main>
   );

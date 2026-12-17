@@ -18,7 +18,7 @@ Tagline: **Internal ISO Audit System**
 
 Use the RECAFCO company logo throughout the application where appropriate:
 
-* Login page
+* Login page (the logo appears in the hero photo; the sign-in panel is text-only since 2026-12-17)
 * Sidebar
 * App header
 * Loading screen
@@ -303,7 +303,9 @@ Avoid duplicate notifications for the same event and recipient.
 
 ## Navigation Rule (Action Center removed)
 
-The main sidebar is: Dashboard, ISO Workspaces, Notifications, Reports, then the role-gated Admin Settings / Administration group (User Management, Departments, System Health, System Errors).
+The main sidebar is: Dashboard, ISO Workspaces, Reports, then the role-gated Admin Settings / Administration group (User Management, Departments, System Health, System Errors).
+
+Notifications are reached from the global bell in the shared header (Unit 81): unread badge, dropdown notification center and "View all notifications" → `/notifications` (the full history page, unchanged). Do not re-add Notifications to the sidebar.
 
 Do not reintroduce a standalone Action Center (or any "alerts center" style module). Operational attention is shown in the Dashboard's **Requires Attention** section, built from the existing authoritative counts, and every action links directly to the workspace view that resolves it. `/action-center` is a retired route that only redirects.
 

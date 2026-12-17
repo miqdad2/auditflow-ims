@@ -7,7 +7,6 @@ import Image from 'next/image';
 import {
   LayoutGrid,
   FolderOpen,
-  Bell,
   ChartNoAxesColumn,
   Settings,
   Users,
@@ -21,7 +20,6 @@ import {
 } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useSidebar } from '@/lib/sidebar-context';
-import { useUnreadCount } from '@/lib/unread-count-context';
 import { initialsOf, primaryRoleLabel } from '@/lib/role-label';
 
 // ─── Role groups (UNCHANGED from the pre-Unit-67 sidebar — presentation only) ──
@@ -44,7 +42,6 @@ interface NavEntry { label: string; href: string; icon: NavIcon }
 const ALL_NAV: NavEntry[] = [
   { label: 'Dashboard',        href: '/dashboard',     icon: LayoutGrid },
   { label: 'ISO Workspaces',   href: '/workspaces',    icon: FolderOpen },
-  { label: 'Notifications',    href: '/notifications', icon: Bell },
   { label: 'Reports',          href: '/reports',       icon: ChartNoAxesColumn },
 ];
 
@@ -52,15 +49,15 @@ const ALL_NAV: NavEntry[] = [
 const RESTRICTED_NAV: NavEntry[] = [
   { label: 'Dashboard',      href: '/dashboard',     icon: LayoutGrid },
   { label: 'ISO Workspaces', href: '/workspaces',    icon: FolderOpen },
-  { label: 'Notifications',  href: '/notifications', icon: Bell },
 ];
 
-// Executive users: Dashboard, ISO Workspaces, Notifications, Reports (same order as every role).
+// Executive users: Dashboard, ISO Workspaces, Reports (same order as every role).
+// Unit 81: Notifications left the sidebar for every role — the header bell is the entry point
+// (dropdown + "View all notifications" → /notifications, which is unchanged).
 // Dashboard href is resolved dynamically to /executive-dashboard.
 const EXECUTIVE_NAV: NavEntry[] = [
   { label: 'Dashboard',      href: '/dashboard',     icon: LayoutGrid },
   { label: 'ISO Workspaces', href: '/workspaces',    icon: FolderOpen },
-  { label: 'Notifications',  href: '/notifications', icon: Bell },
   { label: 'Reports',        href: '/reports',       icon: ChartNoAxesColumn },
 ];
 
@@ -68,7 +65,6 @@ const EXECUTIVE_NAV: NavEntry[] = [
 const DEPT_NAV: NavEntry[] = [
   { label: 'Dashboard',        href: '/dashboard',     icon: LayoutGrid },
   { label: 'ISO Workspaces',   href: '/workspaces',    icon: FolderOpen },
-  { label: 'Notifications',    href: '/notifications', icon: Bell },
 ];
 
 // ─── Pieces ───────────────────────────────────────────────────────────────────
@@ -144,7 +140,6 @@ export function AppSidebar() {
   const router = useRouter();
   const { user, logout } = useAuth();
   const { collapsed, mobileOpen, setMobileOpen } = useSidebar();
-  const unread = useUnreadCount().count;
 
   const roles = user?.roles ?? [];
   const isElevated = roles.some((r) => ELEVATED_ROLES.includes(r));
@@ -279,7 +274,7 @@ export function AppSidebar() {
         <nav className={`min-h-0 flex-1 overflow-y-auto py-5 ${rail ? 'px-3' : 'px-4'}`}>
           <ul className="flex flex-col gap-[5px]">
             {mainNav.map((entry) => (
-              <NavLink key={entry.href} entry={entry} active={isActive(entry.href)} rail={rail} badge={entry.href === '/notifications' ? unread ?? 0 : undefined} />
+              <NavLink key={entry.href} entry={entry} active={isActive(entry.href)} rail={rail} />
             ))}
           </ul>
 

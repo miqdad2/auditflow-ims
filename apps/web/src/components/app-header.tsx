@@ -1,14 +1,14 @@
 'use client';
 
 import { usePathname, useRouter } from 'next/navigation';
-import { Bell, LogOut, ChevronDown, WifiOff, RefreshCw, PanelLeft } from 'lucide-react';
+import { LogOut, ChevronDown, WifiOff, RefreshCw, PanelLeft } from 'lucide-react';
 import { useAuth } from '@/lib/auth-context';
 import { useSocket } from '@/lib/socket-provider';
 import { useSidebar } from '@/lib/sidebar-context';
 import { initialsOf, primaryRoleLabel } from '@/lib/role-label';
 import { HEADER_SLOT_LEFT_ID, HEADER_SLOT_RIGHT_ID, HEADER_SLOT_TITLE_ID } from '@/components/header-slot';
 import { useState, useEffect, useRef } from 'react';
-import { useUnreadCount } from '@/lib/unread-count-context';
+import { NotificationBell } from '@/features/notifications/notification-bell';
 
 interface AppHeaderProps {
   title?: string;
@@ -21,10 +21,6 @@ export function AppHeader({ title }: AppHeaderProps) {
   const { connected, reconnecting, isConnecting } = useSocket();
   const { collapsed, mobileOpen, toggleFromHeader } = useSidebar();
   const [menuOpen, setMenuOpen]     = useState(false);
-  // Shared, authoritative unread count (also drives the sidebar badge).
-  const unreadCount = useUnreadCount().count ?? 0;
-  // On the Notifications page the inbox itself is the destination, so the bell is not shown.
-  const onNotifications = pathname === '/notifications';
   const menuRef = useRef<HTMLDivElement>(null);
 
   const currentPageTitle = title ?? getHeaderTitle(pathname);
@@ -96,23 +92,8 @@ export function AppHeader({ title }: AppHeaderProps) {
           </div>
         )}
 
-        {/* Notification bell with badge (not shown on the Notifications page itself) */}
-        {!onNotifications && <button
-          type="button"
-          onClick={() => router.push('/notifications')}
-          className="relative flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--dash-icon)] transition-colors hover:bg-[var(--dash-icon-box)]"
-          aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
-        >
-          <Bell className="h-5 w-5" strokeWidth={1.6} />
-          {unreadCount > 0 && (
-            <span
-              className="absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
-              style={{ backgroundColor: 'var(--state-error)' }}
-            >
-              {unreadCount > 9 ? '9+' : unreadCount}
-            </span>
-          )}
-        </button>}
+        {/* Global notification center (Unit 81): bell + dropdown, on every authenticated page */}
+        <NotificationBell />
 
         <span aria-hidden="true" className="hidden h-8 w-px bg-[var(--header-border)] sm:block" />
 

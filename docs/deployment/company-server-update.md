@@ -1,5 +1,7 @@
 # Company Server Update Procedure — AuditFlow ISO
 
+> **Superseded paths (2026-12-17).** Production now runs from `C:\AuditFlow_IMS\releases\<commit>` (active: `C:\AuditFlow_IMS\releases\e938e37`). Use **`release-procedure-current.md`** for the release steps; the `C:\RecafcoServer\...` paths below are historical.
+
 Release: auditflow-ims-2026-06-24-r3  
 Commit: 7cfddfa  
 Date: 2026-06-24  

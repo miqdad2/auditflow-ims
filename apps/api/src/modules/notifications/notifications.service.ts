@@ -105,6 +105,12 @@ export interface CreateNotificationDto {
    * about the same file still counts as the existing notification (no one-time duplicate).
    */
   legacyMessagePrefix?: string;
+  /**
+   * Persistent de-duplication (automatic expiry reminders): skip when the recipient already has a
+   * notification in this category with exactly this deep link — read OR unread — so reading a
+   * reminder never causes it to be created again. Replaces the unread-per-entity check.
+   */
+  dedupByDeepLink?: boolean;
 }
 
 // ─── Safe emit payload type ───────────────────────────────────────────────────
@@ -134,6 +140,11 @@ export class NotificationsService {
   ) {}
 
   async create(dto: CreateNotificationDto): Promise<void> {
+    await this.createAndReport(dto);
+  }
+
+  /** Same as create(); resolves true when a notification row was stored (false: duplicate, opted out or failed). */
+  async createAndReport(dto: CreateNotificationDto): Promise<boolean> {
     try {
       const severity = dto.severity ?? CATEGORY_SEVERITY[dto.category] ?? 'INFO';
       const deepLink =
@@ -143,7 +154,13 @@ export class NotificationsService {
       // Dedup: skip if same recipient+category+entityId already has an unread notification.
       // File-specific notifications (deepLinkExtra.fileId) dedup per file, so two expired
       // attachments on one task are two notifications, each opening its own file.
-      if (dto.entityId) {
+      if (dto.dedupByDeepLink && deepLink) {
+        const sent = await this.prisma.notification.findFirst({
+          where: { recipientId: dto.recipientId, category: dto.category, deepLink },
+          select: { id: true },
+        });
+        if (sent) return false;
+      } else if (dto.entityId) {
         const existing = await this.prisma.notification.findFirst({
           where: {
             recipientId: dto.recipientId,
@@ -153,7 +170,7 @@ export class NotificationsService {
             ...(dto.deepLinkExtra?.fileId ? { deepLink: deepLink ?? null } : {}),
           },
         });
-        if (existing) return;
+        if (existing) return false;
 
         if (dto.deepLinkExtra?.fileId && dto.legacyMessagePrefix) {
           const legacy = await this.prisma.notification.findFirst({
@@ -167,13 +184,13 @@ export class NotificationsService {
             },
             select: { id: true },
           });
-          if (legacy) return;
+          if (legacy) return false;
         }
       }
 
       // Personal preferences: optional groups the recipient switched off are not delivered.
       // Critical notifications are always delivered. A failed lookup delivers (fail open).
-      if (!isCritical(severity) && !(await this.deliveryAllowed(dto.recipientId, dto.category))) return;
+      if (!isCritical(severity) && !(await this.deliveryAllowed(dto.recipientId, dto.category))) return false;
 
       const notification = await this.prisma.notification.create({
         data: {
@@ -204,9 +221,16 @@ export class NotificationsService {
         isRead:      false,
       };
 
-      this.realtime.emitToUser(dto.recipientId, 'notification.created', payload as unknown as Record<string, unknown>);
+      try {
+        this.realtime.emitToUser(dto.recipientId, 'notification.created', payload as unknown as Record<string, unknown>);
+      } catch (err) {
+        // The row is stored; the client picks it up on its next count/list refresh.
+        console.error('[Notifications] Realtime emit failed:', err);
+      }
+      return true;
     } catch (err) {
       console.error('[Notifications] Failed to create notification:', err);
+      return false;
     }
   }
 
@@ -238,6 +262,7 @@ export class NotificationsService {
       where: { id, recipientId: userId },
       data:  { readAt: new Date() },
     });
+    this.emitReadState(userId, { id, isRead: true });
   }
 
   async markAllRead(userId: string): Promise<void> {
@@ -245,6 +270,7 @@ export class NotificationsService {
       where: { recipientId: userId, readAt: null },
       data:  { readAt: new Date() },
     });
+    this.emitReadState(userId, { all: true, isRead: true });
   }
 
   async markUnread(id: string, userId: string): Promise<void> {
@@ -252,6 +278,19 @@ export class NotificationsService {
       where: { id, recipientId: userId },
       data:  { readAt: null },
     });
+    this.emitReadState(userId, { id, isRead: false });
+  }
+
+  /**
+   * Tells the reader's other tabs/devices (their own user room only) that read state changed,
+   * so the header badge and dropdown stay in step. Carries ids only — never notification content.
+   */
+  private emitReadState(userId: string, payload: { id?: string; all?: boolean; isRead: boolean }) {
+    try {
+      this.realtime.emitToUser(userId, 'notification.read_state', payload);
+    } catch {
+      // Realtime is best-effort; the badge also re-syncs by polling.
+    }
   }
 
   // ── Personal preferences ──────────────────────────────────────────────────────

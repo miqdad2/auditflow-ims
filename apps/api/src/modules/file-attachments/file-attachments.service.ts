@@ -1,5 +1,5 @@
 import {
-  Injectable, NotFoundException, ForbiddenException, BadRequestException,
+  Injectable, NotFoundException, ForbiddenException, BadRequestException, Optional,
 } from '@nestjs/common';
 import { Response } from 'express';
 import * as fs from 'fs';
@@ -10,6 +10,7 @@ import { RealtimeService } from '../realtime/realtime.service';
 import { FileStorageService } from '../../common/file-storage.service';
 import { WorkspacesService } from '../workspaces/workspaces.service';
 import { classifyFileExpiry } from '../tasks/file-expiry.util';
+import { ExpiryMonitorService } from '../expiry-monitor/expiry-monitor.service';
 
 // Elevated roles: can access all attachments regardless of workspace/department.
 const ELEVATED_ROLES = ['SUPER_ADMIN', 'IT_ADMIN', 'ISO_MANAGER', 'QHSE_USER', 'SUPER_USER'] as const;
@@ -85,6 +86,8 @@ export class FileAttachmentsService {
     private fileStorage: FileStorageService,
     private workspaces: WorkspacesService,
     private notifications: NotificationsService,
+    // Optional so existing unit tests can construct the service without it.
+    @Optional() private expiryMonitor?: ExpiryMonitorService,
   ) {}
 
   private async resolveWorkspaceId(entityType: string, entityId: string): Promise<string | null> {
@@ -644,6 +647,22 @@ export class FileAttachmentsService {
   async runExpiryCheck(actorId: string, actorRoles: string[]) {
     const isElevated = actorRoles.some((r) => (ELEVATED_ROLES as readonly string[]).includes(r));
     if (!isElevated) throw new ForbiddenException('Only elevated roles can run the expiry check');
+
+    // Unit 81: the manual trigger runs the same scan as the automatic monitor (same milestones,
+    // recipients and persistent de-duplication). The legacy body below is kept only as the
+    // fallback for test wiring without the monitor.
+    if (this.expiryMonitor) {
+      const r = await this.expiryMonitor.runOnce(`manual:${actorId}`);
+      return {
+        expiringSoon: r.expiringSoon,
+        expired: r.expired,
+        notificationsCreated: r.notificationsCreated,
+        duplicatesSkipped: r.duplicatesSkipped,
+        scannedFiles: r.scannedFiles,
+        scannedDocuments: r.scannedDocuments,
+        ...(r.skipped ? { skipped: r.skipped } : {}),
+      };
+    }
 
     const now = new Date();
 

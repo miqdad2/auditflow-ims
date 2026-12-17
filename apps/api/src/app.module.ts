@@ -25,6 +25,7 @@ import { RealtimeModule } from './modules/realtime/realtime.module';
 import { LinkedRecordsModule } from './modules/linked-records/linked-records.module';
 import { SystemErrorsModule } from './modules/system-errors/system-errors.module';
 import { ReportsModule } from './modules/reports/reports.module';
+import { ExpiryMonitorModule } from './modules/expiry-monitor/expiry-monitor.module';
 import { BusinessActionsModule } from './modules/business-actions/business-actions.module';
 
 @Module({
@@ -51,6 +52,7 @@ import { BusinessActionsModule } from './modules/business-actions/business-actio
     SystemErrorsModule,
     ReportsModule,
     BusinessActionsModule,
+    ExpiryMonitorModule,
   ],
   controllers: [AppController],
   providers: [
